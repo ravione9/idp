@@ -3883,6 +3883,14 @@ export async function viewOidcApps(content, opts = {}) {
           <input class="form-input" value="${esc(c.client_id)}" readonly onclick="this.select()"></div>
         <div class="form-group"><label class="form-label">Redirect URIs <span class="muted" style="font-weight:400">(one per line)</span></label>
           <textarea class="form-textarea" id="e-uris" rows="4">${esc(uris)}</textarea></div>
+        <div class="form-group"><label class="form-label">Portal launch URL <span class="muted" style="font-weight:400">(optional — user portal tile)</span></label>
+          <input class="form-input" id="e-portal-launch" value="${esc(c.portal_launch_url || '')}"
+            placeholder="https://app.example.com/login/generic_oauth">
+          <div class="muted" style="font-size:0.78rem;margin-top:0.35rem">
+            Where the portal tile sends users. Leave blank to re-derive from redirect URIs on save
+            (e.g. <code>…/graph</code> → <code>…/graph/login/generic_oauth</code>).
+          </div>
+        </div>
         <div class="form-group"><label class="form-label">Scopes</label>
           <input class="form-input" id="e-scopes" value="${esc(scopes || 'openid email profile')}"></div>
         <div class="form-group"><label class="form-label">Grant types</label>
@@ -3969,13 +3977,17 @@ export async function viewOidcApps(content, opts = {}) {
       }
 
       try {
-        await api.updateOidcClient(c.id, {
+        const portalLaunch = bd.querySelector('#e-portal-launch')?.value?.trim() || '';
+        const payload = {
           name: bd.querySelector('#e-name').value.trim(),
           redirect_uris,
           scopes: scopesArr,
           grant_types,
           active: Number(bd.querySelector('#e-active').value),
-        });
+        };
+        // Only send when set — blank means “refresh from redirect URIs”.
+        if (portalLaunch) payload.portal_launch_url = portalLaunch;
+        await api.updateOidcClient(c.id, payload);
         if (!scimChecked && (c.scim_configured || c.provisioning)) {
           await api.deleteOidcScimConfig(c.id);
         } else if (scimPayload) {

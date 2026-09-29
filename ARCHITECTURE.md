@@ -1136,6 +1136,17 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-09-25 — OIDC: refresh portal tile launch when redirect URIs change
+
+**Why** — Editing OIDC redirect URIs (e.g. PMM-EKS from `pmm-eks.lenskart.com` → `pmm.lenskart.internal`) left the user portal tile on the old host: stored `portalLaunchUrl` in `app_protocol_configs` always won over newly inferred redirects.
+
+**What changed:**
+
+- **`src/oidc/portal-launch.ts`** — discard stored launch when its origin no longer matches current redirect URIs; `refreshFromRedirects` on redirect-only saves re-derives the tile URL.
+- **`src/api/config-oidc-clients.ts`** — pass `refreshFromRedirects` on PUT when redirects change without an explicit `portal_launch_url`; GET returns `portal_launch_url`.
+- **`web/js/views-stubs.js`** — Edit application modal: Portal launch URL field (blank = re-derive from redirects).
+- **`src/oidc/portal-launch.test.ts`** — stale-host vs matching-host cases.
+
 ### (pending) — 2026-09-28 — OIDC apps: outbound SCIM provision / deprovision
 
 **Why** — SAML apps could enable SCIM lifecycle; OIDC clients could only SSO, so SaaS accounts were not auto-disabled on access revoke.
