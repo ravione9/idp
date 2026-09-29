@@ -525,45 +525,245 @@ export async function viewGroups(content, initialTab = 'directory') {
 
   newGroupBtn.addEventListener('click', () => openNewGroupModal());
 
-  async function loadDepartmentOptions(selected = []) {
+  async function fetchDepartmentList() {
     try {
       const r = await api.listGroupDepartments();
-      const depts = r.data || r || [];
-      const sel = new Set((selected || []).map((d) => String(d).toLowerCase()));
-      return depts.map((d) =>
-        `<option value="${esc(d)}"${sel.has(String(d).toLowerCase()) ? ' selected' : ''}>${esc(d)}</option>`,
-      ).join('');
+      return (r.data || r || []).map((d) => String(d).trim()).filter(Boolean);
     } catch {
-      return '';
+      return [];
     }
   }
 
-  async function loadEmailDomainOptions(selected = []) {
+  async function fetchEmailDomainList() {
     try {
       const r = await api.listGroupEmailDomains();
-      const domains = r.data || r || [];
-      const sel = new Set((selected || []).map((d) => String(d).replace(/^@+/, '').toLowerCase()));
-      return domains.map((d) =>
-        `<option value="${esc(d)}"${sel.has(String(d).toLowerCase()) ? ' selected' : ''}>@${esc(d)}</option>`,
-      ).join('');
+      return (r.data || r || []).map((d) => String(d).replace(/^@+/, '').trim()).filter(Boolean);
     } catch {
-      return '';
+      return [];
     }
   }
 
-  function collectDynamicRuleFields(bd, prefix) {
-    const fromSelect = [...bd.querySelector(`#${prefix}-depts`)?.selectedOptions || []].map((o) => o.value.trim()).filter(Boolean);
-    const fromCustom = (bd.querySelector(`#${prefix}-dept-custom`)?.value || '').split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
-    const dept_ids = [...new Set([...fromSelect, ...fromCustom])];
+  function optionShuttleHtml(prefix, label, searchPlaceholder, customPlaceholder) {
+    return `<div class="form-group">
+      <label class="form-label">${label} <span class="muted" style="font-weight:400">(optional)</span></label>
+      <div class="option-shuttle" id="${prefix}-shuttle">
+        <div class="option-shuttle-col">
+          <div class="option-shuttle-col-head">
+            <strong>Available</strong>
+            <span class="muted" id="${prefix}-avail-count">0</span>
+          </div>
+          <input class="form-input option-shuttle-search" id="${prefix}-search" placeholder="${esc(searchPlaceholder)}" autocomplete="off">
+          <div class="option-shuttle-list" id="${prefix}-avail" data-side="available" aria-label="Available ${esc(label)}"></div>
+        </div>
+        <div class="option-shuttle-actions" aria-hidden="true">
+          <button type="button" class="btn btn-secondary btn-sm" id="${prefix}-add" title="Move to selected">→</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="${prefix}-remove" title="Remove from selected">←</button>
+        </div>
+        <div class="option-shuttle-col">
+          <div class="option-shuttle-col-head">
+            <strong>Selected</strong>
+            <span class="muted"><span id="${prefix}-sel-count">0</span> selected</span>
+          </div>
+          <div class="option-shuttle-hint muted">Drag here, double-click, or use arrows</div>
+          <div class="option-shuttle-list option-shuttle-list--target" id="${prefix}-sel" data-side="selected" aria-label="Selected ${esc(label)}"></div>
+        </div>
+      </div>
+      <div class="option-shuttle-custom">
+        <input class="form-input" id="${prefix}-custom" placeholder="${esc(customPlaceholder)}" autocomplete="off">
+        <button type="button" class="btn btn-secondary btn-sm" id="${prefix}-custom-add">Add</button>
+      </div>
+    </div>`;
+  }
 
-    const fromDomSelect = [...bd.querySelector(`#${prefix}-domains`)?.selectedOptions || []].map((o) => o.value.trim()).filter(Boolean);
-    const fromDomCustom = (bd.querySelector(`#${prefix}-domain-custom`)?.value || '')
-      .split(/[,;]+/)
-      .map((s) => s.trim().replace(/^@+/, ''))
-      .filter(Boolean);
-    const email_domains = [...new Set([...fromDomSelect, ...fromDomCustom])];
+  /**
+   * Dual-list picker: search available values, drag/double-click/arrows into Selected.
+   * @returns {{ getSelected: () => string[] }}
+   */
+  function mountValueShuttle(root, opts) {
+    const {
+      prefix,
+      values = [],
+      selected = [],
+      formatLabel = (v) => v,
+      normalize = (v) => String(v || '').trim(),
+      emptyAvail = 'No matching items',
+      emptySelected = 'Drag items here',
+      emptyCatalog = 'Nothing in directory yet — add custom values below',
+    } = opts;
 
-    return { dept_ids, email_domains };
+    const keyOf = (v) => normalize(v).toLowerCase();
+    const canon = new Map();
+    for (const v of values) {
+      const n = normalize(v);
+      if (n) canon.set(keyOf(n), n);
+    }
+    for (const v of selected) {
+      const n = normalize(v);
+      if (n && !canon.has(keyOf(n))) canon.set(keyOf(n), n);
+    }
+
+    const selectedKeys = new Set(
+      selected.map((v) => keyOf(normalize(v))).filter(Boolean),
+    );
+    const highlightAvail = new Set();
+    const highlightSel = new Set();
+    let dragKey = null;
+
+    const availList = root.querySelector(`#${prefix}-avail`);
+    const selList = root.querySelector(`#${prefix}-sel`);
+    const searchEl = root.querySelector(`#${prefix}-search`);
+    const availCountEl = root.querySelector(`#${prefix}-avail-count`);
+    const selCountEl = root.querySelector(`#${prefix}-sel-count`);
+    const customInput = root.querySelector(`#${prefix}-custom`);
+
+    function labelFor(key) {
+      return formatLabel(canon.get(key) || key);
+    }
+
+    function renderItem(key, side) {
+      const bag = side === 'available' ? highlightAvail : highlightSel;
+      const on = bag.has(key);
+      return `<div class="option-shuttle-item${on ? ' is-selected' : ''}"
+          draggable="true" data-key="${esc(key)}" data-side="${side}"
+          data-label="${esc(labelFor(key).toLowerCase())}" role="option" aria-selected="${on ? 'true' : 'false'}">
+          <span class="option-shuttle-item-name">${esc(labelFor(key))}</span>
+        </div>`;
+    }
+
+    function render() {
+      if (!availList || !selList) return;
+      const q = (searchEl?.value || '').trim().toLowerCase();
+      const available = [...canon.keys()]
+        .filter((k) => !selectedKeys.has(k))
+        .sort((a, b) => labelFor(a).localeCompare(labelFor(b)));
+      const picked = [...selectedKeys]
+        .sort((a, b) => labelFor(a).localeCompare(labelFor(b)));
+
+      const filtered = available.filter((k) => {
+        if (!q) return true;
+        return labelFor(k).toLowerCase().includes(q) || k.includes(q);
+      });
+
+      availList.innerHTML = filtered.length
+        ? filtered.map((k) => renderItem(k, 'available')).join('')
+        : `<div class="option-shuttle-empty muted">${canon.size ? emptyAvail : emptyCatalog}</div>`;
+      selList.innerHTML = picked.length
+        ? picked.map((k) => renderItem(k, 'selected')).join('')
+        : `<div class="option-shuttle-empty muted">${emptySelected}</div>`;
+
+      if (availCountEl) availCountEl.textContent = String(available.length);
+      if (selCountEl) selCountEl.textContent = String(picked.length);
+    }
+
+    function moveToSelected(keys) {
+      keys.forEach((k) => {
+        selectedKeys.add(k);
+        highlightAvail.delete(k);
+      });
+      render();
+    }
+
+    function moveToAvailable(keys) {
+      keys.forEach((k) => {
+        selectedKeys.delete(k);
+        highlightSel.delete(k);
+      });
+      render();
+    }
+
+    function bindList(listEl, side) {
+      if (!listEl) return;
+      listEl.addEventListener('click', (e) => {
+        const item = e.target.closest('.option-shuttle-item');
+        if (!item) return;
+        const key = item.dataset.key;
+        const bag = side === 'available' ? highlightAvail : highlightSel;
+        if (e.ctrlKey || e.metaKey) {
+          if (bag.has(key)) bag.delete(key); else bag.add(key);
+        } else {
+          bag.clear();
+          bag.add(key);
+        }
+        render();
+      });
+      listEl.addEventListener('dblclick', (e) => {
+        const item = e.target.closest('.option-shuttle-item');
+        if (!item) return;
+        if (side === 'available') moveToSelected([item.dataset.key]);
+        else moveToAvailable([item.dataset.key]);
+      });
+      listEl.addEventListener('dragstart', (e) => {
+        const item = e.target.closest('.option-shuttle-item');
+        if (!item) return;
+        dragKey = item.dataset.key;
+        e.dataTransfer.setData('text/plain', dragKey);
+        e.dataTransfer.effectAllowed = 'move';
+        item.classList.add('is-dragging');
+      });
+      listEl.addEventListener('dragend', () => {
+        dragKey = null;
+        availList?.classList.remove('is-drop-target');
+        selList?.classList.remove('is-drop-target');
+        listEl.querySelectorAll('.is-dragging').forEach((el) => el.classList.remove('is-dragging'));
+      });
+      listEl.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        listEl.classList.add('is-drop-target');
+      });
+      listEl.addEventListener('dragleave', (e) => {
+        if (!listEl.contains(e.relatedTarget)) listEl.classList.remove('is-drop-target');
+      });
+      listEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        listEl.classList.remove('is-drop-target');
+        const key = e.dataTransfer.getData('text/plain') || dragKey;
+        if (!key) return;
+        if (side === 'selected') moveToSelected([key]);
+        else moveToAvailable([key]);
+      });
+    }
+
+    function addCustomRaw(raw) {
+      const parts = String(raw || '')
+        .split(/[,;]+/)
+        .map((s) => normalize(s))
+        .filter(Boolean);
+      if (!parts.length) return 0;
+      parts.forEach((v) => {
+        const k = keyOf(v);
+        canon.set(k, v);
+        selectedKeys.add(k);
+      });
+      if (customInput) customInput.value = '';
+      render();
+      return parts.length;
+    }
+
+    bindList(availList, 'available');
+    bindList(selList, 'selected');
+    searchEl?.addEventListener('input', () => render());
+    root.querySelector(`#${prefix}-add`)?.addEventListener('click', () => {
+      if (highlightAvail.size) moveToSelected([...highlightAvail]);
+    });
+    root.querySelector(`#${prefix}-remove`)?.addEventListener('click', () => {
+      if (highlightSel.size) moveToAvailable([...highlightSel]);
+    });
+    root.querySelector(`#${prefix}-custom-add`)?.addEventListener('click', () => {
+      addCustomRaw(customInput?.value);
+    });
+    customInput?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addCustomRaw(customInput.value);
+      }
+    });
+
+    render();
+
+    return {
+      getSelected: () => [...selectedKeys].map((k) => canon.get(k) || k).filter(Boolean),
+    };
   }
 
   function validateDynamicRuleFields(dept_ids, email_domains) {
@@ -580,29 +780,35 @@ export async function viewGroups(content, initialTab = 'directory') {
   }
 
   async function openNewGroupModal() {
-    const [deptOptions, domainOptions] = await Promise.all([
-      loadDepartmentOptions(),
-      loadEmailDomainOptions(),
+    const [depts, domains] = await Promise.all([
+      fetchDepartmentList(),
+      fetchEmailDomainList(),
     ]);
-    const bd = openModal(`<div class="modal"><div class="modal-header"><h2>New Group</h2></div><div class="modal-body">
+    const bd = openModal(`<div class="modal modal-wide"><div class="modal-header"><h2>New Group</h2></div><div class="modal-body">
       <div class="form-group"><label class="form-label">Name</label><input class="form-input" id="g-name" placeholder="Group name"></div>
       <div class="form-group"><label class="form-label">Description</label><input class="form-input" id="g-desc" placeholder="Description"></div>
       <div class="form-group"><label class="form-label">Type</label><select class="form-select" id="g-type"><option value="STATIC">STATIC — manual members</option><option value="DYNAMIC">DYNAMIC — by department / email domain</option></select></div>
       <div id="g-dynamic-fields" hidden>
-        <p class="muted" style="font-size:0.78rem;margin:0 0 0.75rem">All ACTIVE users matching the selected departments and/or email domains are added automatically. New users are added when created or synced.</p>
-        <div class="form-group">
-          <label class="form-label">Departments <span class="muted" style="font-weight:400">(optional)</span></label>
-          <select class="form-select" id="g-depts" multiple size="6" style="min-height:120px">${deptOptions || '<option disabled>No departments in directory yet</option>'}</select>
-          <input class="form-input" id="g-dept-custom" placeholder="Or type department names (comma-separated)" style="margin-top:0.5rem">
-        </div>
-        <div class="form-group">
-          <label class="form-label">Email domains <span class="muted" style="font-weight:400">(optional)</span></label>
-          <select class="form-select" id="g-domains" multiple size="6" style="min-height:120px">${domainOptions || '<option disabled>No email domains in directory yet</option>'}</select>
-          <input class="form-input" id="g-domain-custom" placeholder="Or type domains (e.g. fos.lenskart.in)" style="margin-top:0.5rem">
-        </div>
+        <p class="muted" style="font-size:0.78rem;margin:0 0 0.75rem">All ACTIVE users matching the selected departments and/or email domains are added automatically. Search, then drag (or →) into Selected.</p>
+        ${optionShuttleHtml('g-dept', 'Departments', 'Search departments…', 'Add custom department name')}
+        ${optionShuttleHtml('g-domain', 'Email domains', 'Search domains…', 'Add custom domain (e.g. fos.lenskart.in)')}
       </div>
       <div id="g-err"></div>
     </div><div class="modal-footer"><button class="btn btn-primary" id="g-save">Create</button><button class="btn btn-secondary" id="g-cancel">Cancel</button></div></div>`);
+    const deptShuttle = mountValueShuttle(bd, {
+      prefix: 'g-dept',
+      values: depts,
+      selected: [],
+      emptySelected: 'Drag departments here',
+    });
+    const domainShuttle = mountValueShuttle(bd, {
+      prefix: 'g-domain',
+      values: domains,
+      selected: [],
+      formatLabel: (v) => (v.startsWith('@') ? v : `@${v}`),
+      normalize: (v) => String(v || '').trim().replace(/^@+/, ''),
+      emptySelected: 'Drag domains here',
+    });
     bd.querySelector('#g-type').addEventListener('change', () => toggleDynamicFields(bd));
     bd.querySelector('#g-cancel').addEventListener('click', () => bd.remove());
     bd.querySelector('#g-save').addEventListener('click', async () => {
@@ -610,7 +816,8 @@ export async function viewGroups(content, initialTab = 'directory') {
       const data = { name: bd.querySelector('#g-name').value.trim(), description: bd.querySelector('#g-desc').value.trim(), type };
       if (!data.name) { bd.querySelector('#g-err').innerHTML = errHtml('Name is required'); return; }
       if (type === 'DYNAMIC') {
-        const { dept_ids, email_domains } = collectDynamicRuleFields(bd, 'g');
+        const dept_ids = deptShuttle.getSelected();
+        const email_domains = domainShuttle.getSelected();
         const ruleErr = validateDynamicRuleFields(dept_ids, email_domains);
         if (ruleErr) {
           bd.querySelector('#g-err').innerHTML = errHtml(ruleErr);
@@ -639,25 +846,34 @@ export async function viewGroups(content, initialTab = 'directory') {
     const rule = group.rule_json || {};
     const currentDepts = rule.dept_ids || (rule.field === 'dept_id' && rule.value ? (Array.isArray(rule.value) ? rule.value : [rule.value]) : []);
     const currentDomains = rule.email_domains || [];
-    const [deptOptions, domainOptions] = await Promise.all([
-      loadDepartmentOptions(currentDepts),
-      loadEmailDomainOptions(currentDomains),
+    const [depts, domains] = await Promise.all([
+      fetchDepartmentList(),
+      fetchEmailDomainList(),
     ]);
-    const bd = openModal(`<div class="modal"><div class="modal-header"><h2>Edit Dynamic Group — ${esc(groupName)}</h2></div><div class="modal-body">
-      <p class="muted" style="font-size:0.78rem;margin:0 0 0.75rem">Users must match all selected criteria (department and/or email domain).</p>
-      <div class="form-group"><label class="form-label">Departments <span class="muted" style="font-weight:400">(optional)</span></label>
-        <select class="form-select" id="eg-depts" multiple size="6" style="min-height:120px">${deptOptions}</select>
-        <input class="form-input" id="eg-dept-custom" placeholder="Or type department names (comma-separated)" style="margin-top:0.5rem">
-      </div>
-      <div class="form-group"><label class="form-label">Email domains <span class="muted" style="font-weight:400">(optional)</span></label>
-        <select class="form-select" id="eg-domains" multiple size="6" style="min-height:120px">${domainOptions}</select>
-        <input class="form-input" id="eg-domain-custom" placeholder="Or type domains (e.g. fos.lenskart.in)" style="margin-top:0.5rem">
-      </div>
+    const bd = openModal(`<div class="modal modal-wide"><div class="modal-header"><h2>Edit Dynamic Group — ${esc(groupName)}</h2></div><div class="modal-body">
+      <p class="muted" style="font-size:0.78rem;margin:0 0 0.75rem">Users must match all selected criteria. Search the left list, then drag (or use →) into Selected.</p>
+      ${optionShuttleHtml('eg-dept', 'Departments', 'Search departments…', 'Add custom department name')}
+      ${optionShuttleHtml('eg-domain', 'Email domains', 'Search domains…', 'Add custom domain (e.g. fos.lenskart.in)')}
       <div id="eg-err"></div>
     </div><div class="modal-footer"><button class="btn btn-primary" id="eg-save">Save & Reconcile</button><button class="btn btn-secondary" id="eg-cancel">Cancel</button></div></div>`);
+    const deptShuttle = mountValueShuttle(bd, {
+      prefix: 'eg-dept',
+      values: depts,
+      selected: currentDepts,
+      emptySelected: 'Drag departments here',
+    });
+    const domainShuttle = mountValueShuttle(bd, {
+      prefix: 'eg-domain',
+      values: domains,
+      selected: currentDomains,
+      formatLabel: (v) => (v.startsWith('@') ? v : `@${v}`),
+      normalize: (v) => String(v || '').trim().replace(/^@+/, ''),
+      emptySelected: 'Drag domains here',
+    });
     bd.querySelector('#eg-cancel').addEventListener('click', () => bd.remove());
     bd.querySelector('#eg-save').addEventListener('click', async () => {
-      const { dept_ids, email_domains } = collectDynamicRuleFields(bd, 'eg');
+      const dept_ids = deptShuttle.getSelected();
+      const email_domains = domainShuttle.getSelected();
       const ruleErr = validateDynamicRuleFields(dept_ids, email_domains);
       if (ruleErr) {
         bd.querySelector('#eg-err').innerHTML = errHtml(ruleErr);
