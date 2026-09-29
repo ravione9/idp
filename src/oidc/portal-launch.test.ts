@@ -2,6 +2,7 @@ import {
   inferGrafanaStyleLaunchUrl,
   isLikelySpOAuthLaunchUrl,
   pickOidcSpLaunchUrl,
+  storedLaunchMatchesRedirects,
 } from './portal-launch.js';
 
 describe('portal-launch', () => {
@@ -35,5 +36,23 @@ describe('portal-launch', () => {
       'https://pmm-eks.lenskart.com/graph/login/generic_oauth',
     ]);
     expect(launch).toBe('https://pmm-eks.lenskart.com/graph/login/generic_oauth');
+  });
+
+  it('treats stored launch as stale when redirect host changes', () => {
+    const stored = 'https://pmm-eks.lenskart.com/graph/login/generic_oauth';
+    const redirects = [
+      'http://pmm.lenskart.internal/graph',
+      'http://pmm.lenskart.internal/graph/login/generic_oauth',
+    ];
+    expect(storedLaunchMatchesRedirects(stored, redirects)).toBe(false);
+    expect(pickOidcSpLaunchUrl(redirects)).toBe(
+      'http://pmm.lenskart.internal/graph/login/generic_oauth',
+    );
+  });
+
+  it('keeps stored launch when redirect host matches', () => {
+    const stored = 'http://pmm.lenskart.internal/graph/login/generic_oauth';
+    const redirects = ['http://pmm.lenskart.internal/graph'];
+    expect(storedLaunchMatchesRedirects(stored, redirects)).toBe(true);
   });
 });

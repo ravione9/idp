@@ -94,6 +94,23 @@ export function pickOidcSpLaunchUrl(redirectUris: string[]): string | null {
   return null;
 }
 
+/** True when a stored portal launch URL still targets the same site as current redirects. */
+export function storedLaunchMatchesRedirects(stored: string, redirectUris: string[]): boolean {
+  try {
+    const storedUrl = new URL(stored);
+    return redirectUris.some((u) => {
+      try {
+        const redirect = new URL(u.trim());
+        return redirect.origin === storedUrl.origin;
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveOidcSpLaunchUrl(
   catalogSlug: string,
   redirectUris: string[],
@@ -112,9 +129,12 @@ export async function resolveOidcSpLaunchUrl(
     const configured = cfg['portalLaunchUrl'] ?? cfg['portal_launch_url'];
     if (typeof configured === 'string' && configured.trim()) {
       const url = configured.trim();
-      if (isLikelySpOAuthLaunchUrl(url)) return url;
-      const repaired = inferGrafanaStyleLaunchUrl(url) || pickOidcSpLaunchUrl(redirectUris);
-      if (repaired) return repaired;
+      // Prefer stored only when it still matches current redirect hosts; otherwise re-derive.
+      if (storedLaunchMatchesRedirects(url, redirectUris)) {
+        if (isLikelySpOAuthLaunchUrl(url)) return url;
+        const repaired = inferGrafanaStyleLaunchUrl(url) || pickOidcSpLaunchUrl(redirectUris);
+        if (repaired) return repaired;
+      }
     }
   }
 
@@ -126,6 +146,11 @@ export async function ensureOidcProtocolLaunchConfig(params: {
   clientId: string;
   redirectUris: string[];
   portalLaunchUrl?: string | null;
+  /**
+   * When redirect URIs change without an explicit portal launch URL,
+   * discard a stale stored launch that points at a different host.
+   */
+  refreshFromRedirects?: boolean;
 }): Promise<string | null> {
   const existing = await queryOne<{ config: unknown }>(
     `SELECT config FROM app_protocol_configs
@@ -136,18 +161,31 @@ export async function ensureOidcProtocolLaunchConfig(params: {
   const storedRaw = cfg['portalLaunchUrl'] ?? cfg['portal_launch_url'];
   const stored = typeof storedRaw === 'string' ? storedRaw.trim() : '';
   const explicit = params.portalLaunchUrl?.trim() || null;
+  const inferred = pickOidcSpLaunchUrl(params.redirectUris);
 
   let launch: string | null = null;
   if (explicit) {
     launch = isLikelySpOAuthLaunchUrl(explicit) ? explicit : inferGrafanaStyleLaunchUrl(explicit);
   }
-  if (!launch && stored && isLikelySpOAuthLaunchUrl(stored)) {
+
+  // Redirect URI edit: prefer newly inferred launch over an old host still in protocol config.
+  if (!launch && params.refreshFromRedirects && inferred) {
+    launch = inferred;
+  }
+
+  if (
+    !launch
+    && stored
+    && isLikelySpOAuthLaunchUrl(stored)
+    && storedLaunchMatchesRedirects(stored, params.redirectUris)
+  ) {
     launch = stored;
   }
+
   if (!launch) {
-    launch = pickOidcSpLaunchUrl(params.redirectUris);
+    launch = inferred;
   }
-  if (!launch && stored) {
+  if (!launch && stored && storedLaunchMatchesRedirects(stored, params.redirectUris)) {
     launch = inferGrafanaStyleLaunchUrl(stored);
   }
   if (!launch) return null;

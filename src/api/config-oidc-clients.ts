@@ -50,6 +50,7 @@ async function enrichOidcRowWithScim(row: Record<string, unknown>): Promise<Reco
       scim_configured: 0,
       scim_token_stored: 0,
       scim_base_url: null,
+      portal_launch_url: null,
     };
   }
   const scim = await queryOne<{
@@ -57,6 +58,7 @@ async function enrichOidcRowWithScim(row: Record<string, unknown>): Promise<Reco
     scim_configured: number;
     scim_token_stored: number;
     scim_base_url: string | null;
+    portal_launch_url: string | null;
   }>(
     `SELECT
        COALESCE(a.provisioning, 0) AS provisioning,
@@ -74,7 +76,16 @@ async function enrichOidcRowWithScim(row: Record<string, unknown>): Promise<Reco
           WHERE c.app_id = a.id AND c.protocol = 'SCIM'
           ORDER BY c.active DESC
           LIMIT 1
-       ) AS scim_base_url
+       ) AS scim_base_url,
+       (
+         SELECT COALESCE(
+           NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.config, '$.portalLaunchUrl')), ''),
+           NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.config, '$.portal_launch_url')), '')
+         )
+           FROM app_protocol_configs c
+          WHERE c.app_id = a.id AND c.protocol = 'OIDC' AND c.active = 1
+          LIMIT 1
+       ) AS portal_launch_url
        FROM applications a
       WHERE a.id = ?
       LIMIT 1`,
@@ -86,6 +97,7 @@ async function enrichOidcRowWithScim(row: Record<string, unknown>): Promise<Reco
     scim_configured: Number(scim?.scim_configured ?? 0),
     scim_token_stored: Number(scim?.scim_token_stored ?? 0),
     scim_base_url: scim?.scim_base_url ?? null,
+    portal_launch_url: scim?.portal_launch_url ?? null,
   };
 }
 
@@ -421,6 +433,8 @@ router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
         clientId: row.client_id,
         redirectUris,
         portalLaunchUrl: d.portal_launch_url ?? null,
+        // Saving new redirect URIs without an explicit launch URL re-derives the portal tile target.
+        refreshFromRedirects: d.redirect_uris !== undefined && d.portal_launch_url === undefined,
       }).catch((err) => logger.warn({ err, clientId: row.client_id }, 'OIDC portal launch config update failed'));
     }
   }
