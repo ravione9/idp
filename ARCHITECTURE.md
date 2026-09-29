@@ -1136,6 +1136,14 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-09-29 — Dashboard KPIs: pending tasks + local admins counts
+
+**Why** — Overview tiles overstated work: Pending tasks counted every `access_request_approvals` row with `PENDING` (multi-level + stale), and Local admins counted all active `local_accounts` (including password-only USER rows), not console roles.
+
+**What changed:**
+
+- **`GET /api/admin/dashboard`** — `pendingApprovals` = live `access_requests` with `status = 'PENDING'`; `pendingReviews` = PENDING items on ACTIVE campaigns; `localAdmins` matches Admin Central (admin/`portal_role_id` filter).
+
 ### (pending) — 2026-09-25 — OIDC: refresh portal tile launch when redirect URIs change
 
 **Why** — Editing OIDC redirect URIs (e.g. PMM-EKS from `pmm-eks.lenskart.com` → `pmm.lenskart.internal`) left the user portal tile on the old host: stored `portalLaunchUrl` in `app_protocol_configs` always won over newly inferred redirects.

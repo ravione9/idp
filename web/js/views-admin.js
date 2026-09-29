@@ -566,7 +566,7 @@ export async function viewDashboard(content) {
       ${statCard('check',       'Pending tasks',     c.pendingApprovals + c.pendingReviews,  `${c.pendingApprovals} approvals · ${c.pendingReviews} reviews`, 'warning', 'tasks')}
       ${statCard('alert',       'SoD violations',    c.openSodViolations,                    'open',                           'danger',  'sod')}
       ${statCard('shieldCheck', 'MFA enrolled',      c.mfaEnrolled,                          'admins',                         'purple',  'mfaMethods')}
-      ${statCard('userShield',  'Local admins',      c.localAdmins,                          'console accounts',               'teal',    'admins')}
+      ${statCard('userShield',  'Local admins',      c.localAdmins,                          'console roles',                  'teal',    'admins')}
     </section>
 
     <div class="chart-row">

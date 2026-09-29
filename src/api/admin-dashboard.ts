@@ -38,14 +38,29 @@ router.get('/', asyncHandler(async (_req: Request, res: Response) => {
   ] = await Promise.all([
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM employees', []).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM employees WHERE ilg_state IN ('ACTIVE','REACTIVATED')", []).catch(() => ({ n: 0 })),
-    queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM local_accounts WHERE active = 1', []).catch(() => ({ n: 0 })),
+    queryOne<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM local_accounts la
+        WHERE la.active = 1
+          AND (la.role IN ('ADMIN','SUPER_ADMIN','APP_CONTRIBUTOR','USER_GROUP_MANAGER','CUSTOM')
+               OR la.portal_role_id IS NOT NULL)`,
+      [],
+    ).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM saml_service_providers', []).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM saml_service_providers WHERE active = 1', []).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM idp_sessions WHERE expires_at > UTC_TIMESTAMP() AND revoked_at IS NULL', []).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM saml_assertion_log WHERE ts > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY)', []).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM saml_assertion_log WHERE ts > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)', []).catch(() => ({ n: 0 })),
-    queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM access_request_approvals WHERE decision = 'PENDING'", []).catch(() => ({ n: 0 })),
-    queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM access_review_items WHERE decision = 'PENDING'", []).catch(() => ({ n: 0 })),
+    // Live pending access requests (not every approval row — multi-level + stale rows inflated the tile)
+    queryOne<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM access_requests WHERE status = 'PENDING'",
+      [],
+    ).catch(() => ({ n: 0 })),
+    queryOne<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM access_review_items i
+         JOIN access_review_campaigns c ON c.id = i.campaign_id
+        WHERE i.decision = 'PENDING' AND c.status = 'ACTIVE'`,
+      [],
+    ).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>("SELECT COUNT(*) AS n FROM sod_violations WHERE status = 'OPEN'", []).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM mfa_secrets WHERE enabled = 1', []).catch(() => ({ n: 0 })),
     queryOne<{ n: number }>('SELECT COUNT(*) AS n FROM oidc_clients', []).catch(() => ({ n: 0 })),
