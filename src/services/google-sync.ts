@@ -695,6 +695,26 @@ export async function resyncGoogleUserByEmpId(empId: string): Promise<GoogleResy
     await applyAttrsToEmployee(empId, attrs);
     await upsertGoogleIdentityLink(empId, googleId, suspended ? 'DISABLED' : 'ACTIVE');
 
+    // Mirror full inbound sync: suspended Workspace accounts must revoke portal access.
+    // Attribute/link updates alone left the employee ACTIVE (admin "Sync from directory" bug).
+    if (suspended) {
+      await execute(
+        `UPDATE employees SET sync_status = 'DISABLED', updated_at = UTC_TIMESTAMP() WHERE emp_id = ?`,
+        [empId],
+      );
+      await applyDirectorySourceDisabled(empId, 'GOOGLE', 'google_account_suspended', {
+        detail: 'Google Workspace account is suspended',
+        email: primaryEmail || employee.email_corp,
+        googleId,
+      });
+    } else {
+      await applyDirectorySourceEnabled(empId, 'GOOGLE', {
+        detail: 'Google Workspace account is active',
+        email: primaryEmail || employee.email_corp,
+        googleId,
+      });
+    }
+
     logger.info(
       { empId, googleId, from: employee.email_corp, to: primaryEmail || employee.email_corp, suspended },
       'Google sync: single user re-synced on admin request',
