@@ -19,7 +19,7 @@ import { safeQuery } from '../db/safe-query.js';
 import logger from '../utils/logger.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import { triggerConnectorSync } from '../services/connector-dispatcher.js';
-import { forceReclaimConnectorRuns } from '../services/connector-run-lifecycle.js';
+import { forceReclaimConnectorRuns, waitForLatestRunId } from '../services/connector-run-lifecycle.js';
 import { loadConnectorRunExport } from '../services/connector-run-export.js';
 import { runConnectorConnectivityTest } from '../services/connector-health.js';
 import { harvestConnectorEntitlements } from '../services/entitlement-harvest.js';
@@ -415,6 +415,27 @@ router.get(
   }),
 );
 
+/** Poll one sync run — lets the UI track a long full sync without holding the request open. */
+router.get(
+  '/connectors/:id/runs/:runId',
+  requireRole('ADMIN', 'SUPER_ADMIN'),
+  requirePortalModule('connections'),
+  asyncHandler(async (req: Request, res: Response) => {
+    const row = await queryOne<Record<string, unknown>>(
+      `SELECT id, run_type, status, started_at, ended_at,
+              items_processed, items_succeeded, items_failed, error_summary, payload
+         FROM connector_runs
+        WHERE connector_id = ? AND id = ?`,
+      [req.params['id'], req.params['runId']],
+    );
+    if (!row) {
+      res.status(404).json({ error: 'Sync run not found' });
+      return;
+    }
+    res.json({ data: jsonSafeRow(row, ['error_summary', 'payload']) });
+  }),
+);
+
 router.get(
   '/connectors/:id/runs/:runId/export',
   requireRole('ADMIN', 'SUPER_ADMIN'),
@@ -497,9 +518,13 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     const connectorId = req.params['id']!;
     const triggeredBy = req.user!.empId;
+    const runType = String(req.body?.runType ?? '').toUpperCase() === 'FULL_SYNC'
+      ? 'FULL_SYNC' as const
+      : 'INCREMENTAL' as const;
     try {
-      const ref = await triggerConnectorSync(connectorId, triggeredBy);
-      res.json(ref);
+      const ref = await triggerConnectorSync(connectorId, triggeredBy, { runType });
+      const runId = ref.runId ?? await waitForLatestRunId(connectorId);
+      res.json({ ...ref, runType, ...(runId ? { runId } : {}) });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg === 'Connector not found') {

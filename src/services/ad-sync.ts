@@ -1556,18 +1556,171 @@ export async function backfillAdIdentityLinkIfMissing(
   }
 }
 
+/**
+ * Re-read one employee from AD on demand (admin "Sync from directory").
+ *
+ * Unlike the scheduled run this never matches on email: the stored address is
+ * exactly what goes stale when `mail` changes in AD. It locates the account by
+ * sAMAccountName link → objectGUID → employeeID, then writes AD as the source
+ * of truth for that row.
+ */
+export async function resyncAdUserByEmpId(empId: string): Promise<{
+  changed: boolean;
+  sam: string | null;
+  email: string | null;
+  reason?: string;
+}> {
+  const employee = await queryOne<{
+    emp_id: string;
+    email_corp: string | null;
+    ad_object_guid: string | null;
+  }>(
+    `SELECT emp_id, email_corp, ad_object_guid FROM employees WHERE emp_id = ?`,
+    [empId],
+  );
+  if (!employee) return { changed: false, sam: null, email: null, reason: 'Employee not found' };
+
+  const conn = await queryOne<{ id: string }>(
+    `SELECT id FROM connectors
+      WHERE connector_type IN ('AD', 'LDAP') AND status IN ('ACTIVE', 'CONNECTED', 'CONFIGURED')
+      ORDER BY
+        CASE status
+          WHEN 'ACTIVE' THEN 0
+          WHEN 'CONNECTED' THEN 1
+          ELSE 2
+        END,
+        last_sync_at DESC,
+        updated_at DESC
+      LIMIT 1`,
+    [],
+  );
+  if (!conn) return { changed: false, sam: null, email: null, reason: 'No active AD/LDAP connector configured' };
+
+  const cfg = await loadConnectorConfig(conn.id);
+  const dirConfig = resolveAdDirectoryConfig(
+    (cfg['baseDn'] as string | undefined) || config.ad.baseDn,
+    (cfg['targetOu'] as string | undefined)?.trim() ?? '',
+  );
+  const upnDomains = parseAdUpnDomains(cfg, dirConfig);
+  const adapter = createAdAdapterFromConfig(cfg);
+
+  try {
+    await adapter.resetCircuitBreaker();
+    await adapter.connect();
+
+    let entry: Record<string, unknown> | null = null;
+
+    const link = await queryOne<{ external_id: string }>(
+      `SELECT external_id FROM identity_links
+        WHERE emp_id = ? AND \`system\` = 'AD' AND status != 'DELETED'
+        ORDER BY last_synced_at DESC LIMIT 1`,
+      [empId],
+    );
+    if (link?.external_id) {
+      const bySam = await adapter.getUserBySam(link.external_id);
+      if (bySam.success) entry = bySam.data as Record<string, unknown>;
+    }
+
+    if (!entry && !empId.startsWith('AD-')) {
+      const byEmpId = await adapter.getUser(empId);
+      if (byEmpId.success && byEmpId.data?.sAMAccountName) {
+        const bySam = await adapter.getUserBySam(String(byEmpId.data.sAMAccountName));
+        if (bySam.success) entry = bySam.data as Record<string, unknown>;
+      }
+    }
+
+    if (!entry && employee.email_corp) {
+      const byEmail = await adapter.getDirectoryEntryByEmail(employee.email_corp);
+      if (byEmail.success) entry = byEmail.data as Record<string, unknown>;
+    }
+
+    if (!entry) {
+      return {
+        changed: false,
+        sam: link?.external_id ?? null,
+        email: null,
+        reason: 'No matching AD account found by sAMAccountName, employee ID, or current email',
+      };
+    }
+
+    const sam = getLdapAttr(entry, 'sAMAccountName').trim();
+    if (!sam) {
+      return { changed: false, sam: null, email: null, reason: 'AD entry has no sAMAccountName' };
+    }
+
+    const adEmail = resolveAdCorporateEmail(entry, upnDomains);
+    const fullName = cleanAdDisplayName(entry, sam);
+    const { firstName, lastName } = readAdNameParts(entry, fullName, sam);
+    const department = getLdapAttr(entry, 'department').trim().slice(0, 50) || null;
+    const title = getLdapAttr(entry, 'title').trim().slice(0, 100) || null;
+    const adObjectGuid = readAdObjectGuid(entry);
+    const uac = parseInt(getLdapAttr(entry, 'userAccountControl') || '512', 10);
+    const linkStatus = (uac & 0x0002) !== 0 ? 'DISABLED' : 'ACTIVE';
+
+    // A different row already owns this mailbox — email_corp is unique, so report
+    // it instead of failing on a duplicate key.
+    if (adEmail) {
+      const owner = await queryOne<{ emp_id: string }>(
+        `SELECT emp_id FROM employees WHERE LOWER(TRIM(email_corp)) = ? AND emp_id != ?`,
+        [adEmail.toLowerCase(), empId],
+      );
+      if (owner) {
+        return {
+          changed: false,
+          sam,
+          email: adEmail,
+          reason: `AD email ${adEmail} already belongs to ${owner.emp_id} — merge those records first`,
+        };
+      }
+    }
+
+    await execute(
+      `UPDATE employees
+          SET full_name = ?, first_name = ?, last_name = ?,
+              email_corp = CASE WHEN ? != '' THEN ? ELSE email_corp END,
+              dept_id = COALESCE(?, dept_id),
+              role = COALESCE(?, role),
+              ad_object_guid = COALESCE(?, ad_object_guid),
+              updated_at = UTC_TIMESTAMP()
+        WHERE emp_id = ?`,
+      [fullName, firstName, lastName, adEmail, adEmail, department, title, adObjectGuid, empId],
+    );
+    await upsertAdIdentityLink(empId, sam, linkStatus);
+
+    logger.info(
+      { empId, sam, from: employee.email_corp, to: adEmail || employee.email_corp },
+      'AD sync: single user re-synced on admin request',
+    );
+    return { changed: true, sam, email: adEmail || employee.email_corp };
+  } catch (err) {
+    logger.warn({ empId, err }, 'AD single-user resync failed');
+    return {
+      changed: false,
+      sam: null,
+      email: null,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    await adapter.disconnect().catch(() => undefined);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Main sync function
 // ---------------------------------------------------------------------------
-export async function runAdSync(connectorId: string): Promise<SyncResult> {
+export async function runAdSync(
+  connectorId: string,
+  opts: { runType?: 'INCREMENTAL' | 'FULL_SYNC' } = {},
+): Promise<SyncResult> {
   const runId = uuidv4();
+  const runType = opts.runType === 'FULL_SYNC' ? 'FULL_SYNC' : 'INCREMENTAL';
 
   // Create connector_runs record
   await execute(
     `INSERT INTO connector_runs
        (id, connector_id, run_type, status, started_at, items_processed, items_succeeded, items_failed)
-     VALUES (?, ?, 'INCREMENTAL', 'RUNNING', UTC_TIMESTAMP(), 0, 0, 0)`,
-    [runId, connectorId],
+     VALUES (?, ?, ?, 'RUNNING', UTC_TIMESTAMP(), 0, 0, 0)`,
+    [runId, connectorId, runType],
   );
 
   let itemsProcessed = 0;

@@ -112,21 +112,25 @@ function resolveDirConfig(cfg: Record<string, unknown>): AdDirectoryConfig {
 }
 
 /** Queue a sync job for the on-prem agent (called by dispatcher / scheduler). */
-export async function queueAdAgentSync(connectorId: string): Promise<SyncResult> {
+export async function queueAdAgentSync(
+  connectorId: string,
+  opts: { runType?: 'INCREMENTAL' | 'FULL_SYNC' } = {},
+): Promise<SyncResult> {
   const row = await loadAdAgentConnector(connectorId);
   if (!row) throw new Error('AD Agent connector not found');
 
   const runId = uuidv4();
+  const runType = opts.runType === 'FULL_SYNC' ? 'FULL_SYNC' : 'INCREMENTAL';
   const { runInbound, runOutbound } = resolveDirection(row);
 
   await execute(
     `INSERT INTO connector_runs
        (id, connector_id, run_type, status, started_at, items_processed, items_succeeded, items_failed, payload)
-     VALUES (?, ?, 'INCREMENTAL', 'PENDING_AGENT', UTC_TIMESTAMP(), 0, 0, 0, ?)`,
-    [runId, connectorId, JSON.stringify({ runInbound, runOutbound, queuedAt: new Date().toISOString() })],
+     VALUES (?, ?, ?, 'PENDING_AGENT', UTC_TIMESTAMP(), 0, 0, 0, ?)`,
+    [runId, connectorId, runType, JSON.stringify({ runInbound, runOutbound, queuedAt: new Date().toISOString() })],
   );
 
-  logger.info({ connectorId, runId, runInbound, runOutbound }, 'AD agent sync queued');
+  logger.info({ connectorId, runId, runType, runInbound, runOutbound }, 'AD agent sync queued');
 
   return {
     runId,

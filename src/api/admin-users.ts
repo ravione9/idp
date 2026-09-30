@@ -18,7 +18,7 @@ import { requireRole, requirePortalModule } from '../auth/rbac.js';
 import { query, queryOne, execute } from '../db/connection.js';
 import { resetEmployeePassword } from '../services/admin-password-reset.js';
 import { reconcileDynamicGroupsForEmployee } from '../services/dynamic-groups.js';
-import { backfillAdIdentityLinkIfMissing } from '../services/ad-sync.js';
+import { backfillAdIdentityLinkIfMissing, resyncAdUserByEmpId } from '../services/ad-sync.js';
 import { assignPortalRole, revokePortalRole } from '../services/local-admin.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import logger from '../utils/logger.js';
@@ -1507,6 +1507,35 @@ router.post('/:empId/link-identity', async (req: Request, res: Response): Promis
   logger.info({ empId, system, externalId }, 'Identity link added by admin');
   res.status(201).json({ success: true });
 });
+
+// ---------------------------------------------------------------------------
+// POST /:empId/resync-directory — re-read one user from AD on demand
+// ---------------------------------------------------------------------------
+router.post('/:empId/resync-directory', asyncHandler(async (req: Request, res: Response) => {
+  const { empId } = req.params;
+  const emp = await queryOne<{ emp_id: string; email_corp: string | null }>(
+    `SELECT emp_id, email_corp FROM employees WHERE emp_id = ?`,
+    [empId!],
+  );
+  if (!emp) { res.status(404).json({ error: 'Employee not found' }); return; }
+
+  const result = await resyncAdUserByEmpId(empId!);
+  if (!result.changed) {
+    res.status(409).json({ error: result.reason || 'Directory re-sync made no changes' });
+    return;
+  }
+
+  logger.info(
+    { empId, actor: req.user?.empId, sam: result.sam, email: result.email },
+    'Admin triggered single-user directory re-sync',
+  );
+  res.json({
+    success: true,
+    sam: result.sam,
+    email: result.email,
+    previousEmail: emp.email_corp,
+  });
+}));
 
 // ---------------------------------------------------------------------------
 // PATCH /:empId/role  — assign or revoke portal administrator access

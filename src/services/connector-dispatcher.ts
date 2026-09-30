@@ -39,7 +39,7 @@ interface ConnectorRow {
 export async function triggerConnectorSync(
   connectorId: string,
   triggeredBy: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; runType?: 'INCREMENTAL' | 'FULL_SYNC' } = {},
 ): Promise<ConnectorRunRef> {
   const connector = await queryOne<ConnectorRow>(
     `SELECT id, name, slug, connector_type, status FROM connectors WHERE id = ?`,
@@ -56,8 +56,10 @@ export async function triggerConnectorSync(
 
   await assertConnectorSyncCanStart(connectorId, { force: opts.force ?? triggeredBy !== 'connector-scheduler' });
 
+  const runType = opts.runType === 'FULL_SYNC' ? 'FULL_SYNC' : 'INCREMENTAL';
+
   logger.info(
-    { connectorId, connectorName: connector.name, triggeredBy },
+    { connectorId, connectorName: connector.name, triggeredBy, runType },
     'Connector sync triggered',
   );
 
@@ -67,15 +69,15 @@ export async function triggerConnectorSync(
   const slug = (connector.slug || '').toLowerCase();
 
   if (type === 'AD' || type === 'LDAP' || slug === 'active-directory') {
-    syncPromise = runAdSync(connectorId);
+    syncPromise = runAdSync(connectorId, { runType });
   } else if (type === 'AD_AGENT') {
-    syncPromise = queueAdAgentSync(connectorId);
+    syncPromise = queueAdAgentSync(connectorId, { runType });
   } else if (
     type === 'GOOGLE'
     || type === 'GOOGLE_WORKSPACE'
     || slug === 'google-workspace'
   ) {
-    syncPromise = runGoogleSync(connectorId);
+    syncPromise = runGoogleSync(connectorId, { runType });
   } else {
     throw new Error(
       `No sync/provisioning handler for connector type: ${connector.connector_type}. `
@@ -92,6 +94,6 @@ export async function triggerConnectorSync(
     connectorId,
     connectorName: connector.name,
     status: 'STARTED',
-    message: 'Sync initiated asynchronously',
+    message: `${runType === 'FULL_SYNC' ? 'Full sync' : 'Sync'} initiated asynchronously`,
   };
 }

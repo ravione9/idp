@@ -103,6 +103,31 @@ async function reclaimRunsWhere(
   return Number(result.affectedRows ?? 0);
 }
 
+/**
+ * Newest run id for a connector, polled briefly.
+ *
+ * Syncs are fired and forgotten, so the run row lands a moment after the HTTP
+ * response is built — callers need the id to poll progress.
+ */
+export async function waitForLatestRunId(
+  connectorId: string,
+  attempts = 10,
+  delayMs = 100,
+): Promise<string | null> {
+  for (let i = 0; i < attempts; i++) {
+    const row = await queryOne<{ id: string }>(
+      `SELECT id FROM connector_runs
+        WHERE connector_id = ?
+        ORDER BY started_at DESC, id DESC
+        LIMIT 1`,
+      [connectorId],
+    ).catch(() => null);
+    if (row?.id) return row.id;
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  return null;
+}
+
 export async function findActiveConnectorRun(connectorId: string): Promise<{ id: string; status: string } | null> {
   return queryOne<{ id: string; status: string }>(
     `SELECT id, status
