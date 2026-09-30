@@ -1138,7 +1138,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-09-30 — Per-user directory resync: honor Google suspend / AD disable
+### `ebe3510` — 2026-09-30 — Per-user directory resync: honor Google suspend / AD disable
 
 **Why** — **Sync from directory** on a Workspace-suspended user (e.g. Vaneet Goyal) reported `Google Workspace: updated` while the portal stayed `ACTIVE`. Full inbound sync already called `applyDirectorySourceDisabled`; the single-user path only flipped the identity link to `DISABLED` and never ran the lifecycle FSM.
 
