@@ -281,6 +281,8 @@ interface AdInboundSyncCache {
   empById: Map<string, CachedEmployee>;
   empByEmail: Map<string, string>;
   empByAdSam: Map<string, string>;
+  /** objectGUID is immutable in AD, so it survives mail/UPN changes. */
+  empByAdGuid: Map<string, string>;
 }
 
 async function buildAdInboundSyncCache(): Promise<AdInboundSyncCache> {
@@ -291,10 +293,13 @@ async function buildAdInboundSyncCache(): Promise<AdInboundSyncCache> {
   );
   const empById = new Map<string, CachedEmployee>();
   const empByEmail = new Map<string, string>();
+  const empByAdGuid = new Map<string, string>();
   for (const row of rows) {
     empById.set(row.emp_id, row);
     const email = row.email_corp?.trim().toLowerCase();
     if (email) empByEmail.set(email, row.emp_id);
+    const guid = row.ad_object_guid?.trim().toLowerCase();
+    if (guid) empByAdGuid.set(guid, row.emp_id);
   }
   const linkRows = await query<{ emp_id: string; external_id: string }>(
     `SELECT emp_id, external_id FROM identity_links
@@ -305,7 +310,7 @@ async function buildAdInboundSyncCache(): Promise<AdInboundSyncCache> {
   for (const link of linkRows) {
     empByAdSam.set(link.external_id.trim().toLowerCase(), link.emp_id);
   }
-  return { empById, empByEmail, empByAdSam };
+  return { empById, empByEmail, empByAdSam, empByAdGuid };
 }
 
 function rememberCachedEmployee(
@@ -315,6 +320,8 @@ function rememberCachedEmployee(
   cache.empById.set(row.emp_id, row);
   const email = row.email_corp?.trim().toLowerCase();
   if (email) cache.empByEmail.set(email, row.emp_id);
+  const guid = row.ad_object_guid?.trim().toLowerCase();
+  if (guid) cache.empByAdGuid.set(guid, row.emp_id);
 }
 
 function employeeProfileChanged(
@@ -391,6 +398,7 @@ async function resolveEmpIdForAdUser(
   const adEmpId = readAdEmployeeId(adUser);
   const emailNorm = email.trim().toLowerCase();
   const samKey = sam.toLowerCase();
+  const guidKey = readAdObjectGuid(adUser)?.trim().toLowerCase() ?? '';
 
   if (emailNorm && !emailNorm.endsWith('@ad-sync.local')) {
     const byEmailEmpId = cache?.empByEmail.get(emailNorm)
@@ -417,6 +425,57 @@ async function resolveEmpIdForAdUser(
           return byEmailEmpId;
         }
       }
+
+      // The AD mailbox now matches a canonical row, but an AD-<hash> placeholder
+      // built from this account's previous address can still be lying around —
+      // found either by its sAMAccountName link or by the immutable objectGUID
+      // (the link may already have moved). Absorb it, otherwise the directory
+      // keeps showing the stale email forever.
+      const objectGuid = guidKey;
+      const staleCandidates = new Set<string>();
+      if (sam) {
+        const linkedEmpId = cache?.empByAdSam.get(samKey)
+          ?? (await queryOne<{ emp_id: string }>(
+            `SELECT emp_id FROM identity_links
+              WHERE \`system\` = 'AD' AND external_id = ? AND status != 'DELETED'`,
+            [sam],
+          ))?.emp_id;
+        if (linkedEmpId) staleCandidates.add(linkedEmpId);
+      }
+      if (objectGuid) {
+        const byGuidEmpId = cache
+          ? cache.empByAdGuid.get(objectGuid)
+          : (await queryOne<{ emp_id: string }>(
+            `SELECT emp_id FROM employees WHERE LOWER(TRIM(ad_object_guid)) = ?`,
+            [objectGuid],
+          ))?.emp_id;
+        if (byGuidEmpId) staleCandidates.add(byGuidEmpId);
+      }
+
+      for (const staleEmpId of staleCandidates) {
+        if (staleEmpId === byEmailEmpId || !isAdHashEmpId(staleEmpId)) continue;
+        const staleEmail = cache?.empById.get(staleEmpId)?.email_corp?.trim().toLowerCase();
+        try {
+          await absorbPlaceholderEmployee(staleEmpId, byEmailEmpId);
+          if (cache) {
+            cache.empById.delete(staleEmpId);
+            if (sam) cache.empByAdSam.set(samKey, byEmailEmpId);
+            if (objectGuid) cache.empByAdGuid.set(objectGuid, byEmailEmpId);
+            if (staleEmail && cache.empByEmail.get(staleEmail) === staleEmpId) {
+              cache.empByEmail.delete(staleEmail);
+            }
+          }
+          logger.info(
+            { from: staleEmpId, to: byEmailEmpId, sam, staleEmail, email: emailNorm },
+            'AD sync: absorbed placeholder row after AD email change',
+          );
+        } catch (err) {
+          errors.push(
+            `${staleEmpId} -> ${byEmailEmpId}: placeholder merge failed — ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+
       return byEmailEmpId;
     }
   }
@@ -438,6 +497,18 @@ async function resolveEmpIdForAdUser(
 
     const canonical = await findCanonicalEmpIdBySamEmail(sam, upnDomains, defaultEmailDomain, cache);
     if (canonical) return canonical;
+  }
+
+  // objectGUID survives mail / UPN / sAMAccountName renames, so an account whose
+  // address changed to a brand-new value still updates its existing row.
+  if (guidKey) {
+    const byGuidEmpId = cache
+      ? cache.empByAdGuid.get(guidKey)
+      : (await queryOne<{ emp_id: string }>(
+        `SELECT emp_id FROM employees WHERE LOWER(TRIM(ad_object_guid)) = ?`,
+        [guidKey],
+      ))?.emp_id;
+    if (byGuidEmpId) return byGuidEmpId;
   }
 
   if (adEmpId && isTrustedPrimaryEmpId(adEmpId)) {

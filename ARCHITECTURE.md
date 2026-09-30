@@ -1136,6 +1136,15 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-09-30 — AD sync: follow an email change instead of stranding a duplicate row
+
+**Why** — Changing `mail` in Active Directory left the old address visible in the directory. Every match and repair path keyed off email, so once the address changed the `AD-<hash>` row built from the previous one became unreachable: the AD link moved to the row owning the new mailbox and the placeholder stayed behind as a second ACTIVE row with the stale email.
+
+**What changed:**
+
+- **`src/services/ad-sync.ts`** — `resolveEmpIdForAdUser()` absorbs the `AD-<hash>` placeholder for an account whose mailbox now matches a canonical row, locating it by sAMAccountName link **or** `ad_object_guid` (the link may already have moved). `objectGUID` is also a match fallback, so an account renamed to a brand-new address updates its existing row rather than creating another one. Only `AD-<hash>` placeholders are absorbed — HR and Google rows are never deleted.
+- **`AdInboundSyncCache`** — new `empByAdGuid` index, built from the employee rows already loaded (no extra queries per user).
+
 ### (pending) — 2026-09-30 — Portal launch URL: honor admin input, support GitLab
 
 **Why** — Saving a Portal launch URL silently did nothing: an explicit value was kept only when it matched a Grafana-style pattern, so GitLab's `/users/auth/openid_connect` was discarded and the field reloaded empty. A GitLab client that registers only the `/callback` redirect also had no inferable launch URL.
