@@ -471,13 +471,13 @@ export async function viewGroups(content, initialTab = 'directory') {
     await loadMembers();
   }
 
-  async function load() {
-    try {
-      const groups = norm(await api.listGroups());
-      const rows = groups.length ? groups.map(g => {
-        const synced = g.source_system && g.source_system !== 'LOCAL';
-        const isDynamic = g.type === 'DYNAMIC' && !synced;
-        return `<tr>
+  let allGroups = [];
+  let groupFilter = '';
+
+  const groupRowHtml = (g) => {
+    const synced = g.source_system && g.source_system !== 'LOCAL';
+    const isDynamic = g.type === 'DYNAMIC' && !synced;
+    return `<tr>
           <td class="cell-strong">${esc(g.name)}</td>
           <td>${g.type === 'DYNAMIC' ? '<span class="badge badge-success">DYNAMIC</span>' : '<span class="badge badge-info">STATIC</span>'}</td>
           <td class="muted" style="font-size:0.78rem">${esc(g.rule_summary || (isDynamic ? '—' : ''))}</td>
@@ -490,22 +490,65 @@ export async function viewGroups(content, initialTab = 'directory') {
             ${synced ? '' : `<button class="btn btn-sm btn-danger del-group" data-id="${esc(String(g.id))}">Delete</button>`}
           </td>
         </tr>`;
-      }).join('') : `<tr><td colspan="7"><div class="empty-state"><div class="empty-icon">◎</div><p>No groups yet. Create a local group or sync from Google / AD connectors.</p></div></td></tr>`;
+  };
+
+  const groupMatches = (g, q) => !q || [g.name, g.type, g.source_system, g.rule_summary]
+    .some((v) => String(v || '').toLowerCase().includes(q));
+
+  function wireGroupRowButtons() {
+    wrap.querySelectorAll('.del-group').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Delete this group?')) return;
+        try { await api.deleteGroup(btn.dataset.id); await load(); } catch(e) { alert(e.message); }
+      });
+    });
+    wrap.querySelectorAll('.mgr-group').forEach(btn => {
+      btn.addEventListener('click', () => openGroupMembersModal(btn.dataset.id, btn.dataset.name, btn.dataset.synced === '1', btn.dataset.dynamic === '1'));
+    });
+    wrap.querySelectorAll('.edit-group').forEach(btn => {
+      btn.addEventListener('click', () => openEditDynamicGroupModal(btn.dataset.id, btn.dataset.name));
+    });
+  }
+
+  function renderGroupRows() {
+    const q = groupFilter.trim().toLowerCase();
+    const shown = allGroups.filter((g) => groupMatches(g, q));
+    const body = wrap.querySelector('#grp-tbody');
+    if (!body) return;
+    body.innerHTML = shown.length
+      ? shown.map(groupRowHtml).join('')
+      : `<tr><td colspan="7"><div class="empty-state"><div class="empty-icon">◎</div><p>${allGroups.length
+        ? 'No groups match this search.'
+        : 'No groups yet. Create a local group or sync from Google / AD connectors.'}</p></div></td></tr>`;
+    const countEl = wrap.querySelector('#grp-count');
+    if (countEl) {
+      countEl.textContent = q && allGroups.length
+        ? `${shown.length} of ${allGroups.length}`
+        : `${allGroups.length} total`;
+    }
+    wireGroupRowButtons();
+  }
+
+  async function load() {
+    try {
+      allGroups = norm(await api.listGroups());
       wrap.querySelector('#list-area').innerHTML = `
         <p class="muted" style="font-size:0.85rem;margin:0 0 0.75rem">Google/AD connectors mirror directory groups on sync. <strong>Dynamic</strong> local groups auto-add users by department when they are created or their department changes.</p>
-        <div class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Rule</th><th>Source</th><th>Members</th><th>Last Sync</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
-      wrap.querySelectorAll('.del-group').forEach(btn => {
-        btn.addEventListener('click', async () => {
-          if (!confirm('Delete this group?')) return;
-          try { await api.deleteGroup(btn.dataset.id); await load(); } catch(e) { alert(e.message); }
-        });
+        <div class="table-wrap">
+          <div class="table-toolbar">
+            <div class="search-input"><input id="grp-search" type="search" placeholder="Search groups by name, type, source, or rule…" autocomplete="off" value="${esc(groupFilter)}"></div>
+            <span class="muted" id="grp-count"></span>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Type</th><th>Rule</th><th>Source</th><th>Members</th><th>Last Sync</th><th></th></tr></thead>
+            <tbody id="grp-tbody"></tbody>
+          </table>
+        </div>`;
+      wrap.querySelector('#grp-search')?.addEventListener('input', (e) => {
+        groupFilter = e.target.value;
+        renderGroupRows();
       });
-      wrap.querySelectorAll('.mgr-group').forEach(btn => {
-        btn.addEventListener('click', () => openGroupMembersModal(btn.dataset.id, btn.dataset.name, btn.dataset.synced === '1', btn.dataset.dynamic === '1'));
-      });
-      wrap.querySelectorAll('.edit-group').forEach(btn => {
-        btn.addEventListener('click', () => openEditDynamicGroupModal(btn.dataset.id, btn.dataset.name));
-      });
+      renderGroupRows();
     } catch(e) { wrap.querySelector('#list-area').innerHTML = errHtml(e.message); }
   }
 
@@ -4025,11 +4068,10 @@ export async function viewOidcApps(content, opts = {}) {
     }
   });
 
-  async function load() {
-    try {
-      const r = await api.listOidcClients();
-      const clients = Array.isArray(r) ? r : (r && r.data ? r.data : []);
-      const rows = clients.length ? clients.map((c) => `
+  let oidcClients = [];
+  let oidcFilter = '';
+
+  const oidcRowHtml = (c) => `
         <tr>
           <td><span class="cell-strong">${esc(c.name || c.client_name || '—')}</span></td>
           <td><code style="font-size:0.75rem;user-select:all">${esc(c.client_id)}</code></td>
@@ -4045,43 +4087,85 @@ export async function viewOidcApps(content, opts = {}) {
             <button class="btn btn-sm btn-secondary rotate-oidc" data-id="${esc(String(c.id))}" data-name="${esc(c.name || c.client_name || '')}">Rotate secret</button>
             <button class="btn btn-sm btn-danger del-oidc" data-id="${esc(String(c.id))}">Delete</button>
           </td>
-        </tr>`).join('')
-        : `<tr><td colspan="7"><div class="empty-state"><p>No applications registered yet.</p><p class="muted" style="font-size:0.85rem">Register an app to create a Client ID and Client Secret.</p></div></td></tr>`;
+        </tr>`;
+
+  const oidcMatches = (c, q) => !q || [
+    c.name, c.client_name, c.client_id,
+    parseJsonArr(c.redirect_uris).join(' '),
+  ].some((v) => String(v || '').toLowerCase().includes(q));
+
+  function wireOidcRowButtons() {
+    wrap.querySelectorAll('.del-oidc').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm('Delete this OIDC application?')) return;
+        try { await api.deleteOidcClient(btn.dataset.id); await load(); } catch (e) { alert(e.message); }
+      });
+    });
+    wrap.querySelectorAll('.rotate-oidc').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`Rotate the client secret for "${btn.dataset.name}"? The current secret will stop working immediately.`)) return;
+        try {
+          const result = await api.rotateOidcSecret(btn.dataset.id);
+          showSecretModal(null, result.client_secret, async () => await load());
+        } catch (e) { alert(e.message); }
+      });
+    });
+    wrap.querySelectorAll('.edit-oidc').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          const c = await api.getOidcClient(btn.dataset.id);
+          openEditOidcModal(c, async () => await load());
+        } catch (e) { alert(e.message); }
+      });
+    });
+  }
+
+  function renderOidcRows() {
+    const q = oidcFilter.trim().toLowerCase();
+    const shown = oidcClients.filter((c) => oidcMatches(c, q));
+    const body = wrap.querySelector('#oidc-tbody');
+    if (!body) return;
+    body.innerHTML = shown.length
+      ? shown.map(oidcRowHtml).join('')
+      : `<tr><td colspan="7"><div class="empty-state">${oidcClients.length
+        ? '<p>No applications match this search.</p>'
+        : '<p>No applications registered yet.</p><p class="muted" style="font-size:0.85rem">Register an app to create a Client ID and Client Secret.</p>'}</div></td></tr>`;
+    const countEl = wrap.querySelector('#oidc-count');
+    if (countEl) {
+      countEl.textContent = q && oidcClients.length
+        ? `${shown.length} of ${oidcClients.length}`
+        : `${oidcClients.length} total`;
+    }
+    wireOidcRowButtons();
+  }
+
+  async function load() {
+    try {
+      const r = await api.listOidcClients();
+      oidcClients = Array.isArray(r) ? r : (r && r.data ? r.data : []);
 
       wrap.querySelector('#list-area').innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.75rem">
           <h2 style="margin:0;font-size:1.05rem;font-weight:700">Registered applications
-            ${clients.length ? `<span class="badge badge-info" style="font-size:0.75rem;margin-left:0.35rem">${clients.length}</span>` : ''}
+            ${oidcClients.length ? `<span class="badge badge-info" style="font-size:0.75rem;margin-left:0.35rem">${oidcClients.length}</span>` : ''}
           </h2>
         </div>
-        <div class="table-wrap"><table>
-          <thead><tr><th>Name</th><th>Client ID</th><th>Grants</th><th>Redirect URIs</th><th>Status</th><th>Lifecycle</th><th></th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table></div>`;
+        <div class="table-wrap">
+          <div class="table-toolbar">
+            <div class="search-input"><input id="oidc-search" type="search" placeholder="Search by name, client ID, or redirect URI…" autocomplete="off" value="${esc(oidcFilter)}"></div>
+            <span class="muted" id="oidc-count"></span>
+          </div>
+          <table>
+            <thead><tr><th>Name</th><th>Client ID</th><th>Grants</th><th>Redirect URIs</th><th>Status</th><th>Lifecycle</th><th></th></tr></thead>
+            <tbody id="oidc-tbody"></tbody>
+          </table>
+        </div>`;
 
-      wrap.querySelectorAll('.del-oidc').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          if (!confirm('Delete this OIDC application?')) return;
-          try { await api.deleteOidcClient(btn.dataset.id); await load(); } catch (e) { alert(e.message); }
-        });
+      wrap.querySelector('#oidc-search')?.addEventListener('input', (e) => {
+        oidcFilter = e.target.value;
+        renderOidcRows();
       });
-      wrap.querySelectorAll('.rotate-oidc').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          if (!confirm(`Rotate the client secret for "${btn.dataset.name}"? The current secret will stop working immediately.`)) return;
-          try {
-            const result = await api.rotateOidcSecret(btn.dataset.id);
-            showSecretModal(null, result.client_secret, async () => await load());
-          } catch (e) { alert(e.message); }
-        });
-      });
-      wrap.querySelectorAll('.edit-oidc').forEach((btn) => {
-        btn.addEventListener('click', async () => {
-          try {
-            const c = await api.getOidcClient(btn.dataset.id);
-            openEditOidcModal(c, async () => await load());
-          } catch (e) { alert(e.message); }
-        });
-      });
+      renderOidcRows();
     } catch (e) { wrap.querySelector('#list-area').innerHTML = errHtml(e.message); }
   }
 
