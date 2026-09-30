@@ -3463,6 +3463,8 @@ export async function viewGovReports(content, initialTab = 'inventory') {
     const s = state.requests;
     if (rebuild || !panel.querySelector('.audit-filter-panel')) {
       panel.innerHTML = `<div id="gov-req-summary" class="stat-grid" style="margin-bottom:1rem"></div>
+        <div id="gov-req-msg"></div>
+        <p class="muted" style="font-size:0.8rem;margin:0 0 0.75rem">Pending rows can be approved or rejected here. That is an admin override: remaining approvers are skipped, the comment is stored on the request, and an approval grants access immediately.</p>
         ${auditFilterBar(`
         <div class="form-group"><label class="form-label">Search</label>
           <input class="form-input audit-q" value="${esc(s.q)}"></div>
@@ -3519,19 +3521,71 @@ export async function viewGovReports(content, initialTab = 'inventory') {
       panel.querySelector('.audit-meta-count').textContent = `${r.meta?.total ?? rows.length} requests`;
       area.innerHTML = rows.length
         ? `<div class="table-wrap"><table>
-            <thead><tr><th>Created</th><th>Status</th><th>Type</th><th>Requester</th><th>Target</th><th>Hours</th><th>SLA</th></tr></thead>
-            <tbody>${rows.map((row) => `<tr>
+            <thead><tr><th>Created</th><th>Status</th><th>Type</th><th>Requester</th><th>Target</th><th>Justification</th><th>Hours</th><th>SLA</th><th></th></tr></thead>
+            <tbody>${rows.map((row) => {
+              const id = String(row.id || '');
+              const pending = row.status === 'PENDING' && id;
+              return `<tr data-rid="${esc(id)}">
               <td class="muted">${fmtDate(row.created_at)}</td>
-              <td><span class="badge badge-info">${esc(row.status)}</span></td>
+              <td><span class="badge ${row.status === 'PENDING' ? 'badge-warning' : 'badge-info'}">${esc(row.status)}</span></td>
               <td class="muted">${esc(row.item_type)}</td>
               <td>${esc(row.requester_name || row.requester_emp_id)}</td>
               <td>${esc(row.target_name || row.target_emp_id)}</td>
+              <td class="muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(row.justification || '')}">${esc(row.justification || '—')}</td>
               <td class="muted">${row.hours_open ?? '—'}</td>
               <td>${Number(row.sla_breached) ? '<span class="badge badge-danger">Breached</span>' : (row.sla_due_at ? `<span class="muted">${fmtDate(row.sla_due_at)}</span>` : '—')}</td>
-            </tr>`).join('')}</tbody></table></div>${pagerHtml(r.meta, s.offset, s.limit)}`
+              <td style="white-space:nowrap">${pending ? `
+                <button type="button" class="btn btn-sm btn-success gov-approve" data-id="${esc(id)}">Approve</button>
+                <button type="button" class="btn btn-sm btn-danger gov-reject" data-id="${esc(id)}" style="margin-left:0.25rem">Reject</button>
+              ` : ''}</td>
+            </tr>`;
+            }).join('')}</tbody></table></div>${pagerHtml(r.meta, s.offset, s.limit)}`
         : `<div class="card empty-state">No access requests in this range</div>`;
       area.querySelector('.gov-prev')?.addEventListener('click', () => { s.offset = Math.max(0, s.offset - s.limit); void loadRequests(); });
       area.querySelector('.gov-next')?.addEventListener('click', () => { s.offset += s.limit; void loadRequests(); });
+
+      function openDecision(id, decision) {
+        const row = area.querySelector(`tr[data-rid="${CSS.escape(id)}"]`);
+        if (!row) return;
+        const existing = area.querySelector('#gov-reason-' + id);
+        if (existing) { existing.remove(); return; }
+        const reasonRow = document.createElement('tr');
+        reasonRow.id = 'gov-reason-' + id;
+        reasonRow.innerHTML = `<td colspan="9" style="background:var(--surface-2);padding:0.75rem 1rem">
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap">
+            <span class="badge badge-warning">Admin override</span>
+            <input class="form-input gov-reason-input" placeholder="${decision === 'APPROVE' ? 'Optional comment (stored on the request)' : 'Rejection reason (required)'}" style="flex:1;min-width:220px">
+            <button type="button" class="btn btn-sm ${decision === 'APPROVE' ? 'btn-success' : 'btn-danger'} gov-confirm">${decision === 'APPROVE' ? 'Confirm approval' : 'Confirm rejection'}</button>
+            <button type="button" class="btn btn-sm btn-secondary gov-cancel">Cancel</button>
+          </div>
+        </td>`;
+        row.after(reasonRow);
+        reasonRow.querySelector('.gov-cancel').addEventListener('click', () => reasonRow.remove());
+        reasonRow.querySelector('.gov-confirm').addEventListener('click', async () => {
+          const comment = reasonRow.querySelector('.gov-reason-input').value.trim();
+          const msg = panel.querySelector('#gov-req-msg');
+          if (decision === 'REJECT' && !comment) {
+            if (msg) msg.innerHTML = `<div class="alert alert-error">Rejection reason is required.</div>`;
+            return;
+          }
+          const verb = decision === 'APPROVE' ? 'Approve and grant access' : 'Reject';
+          if (!confirm(`${verb} this request? Assigned approvers will be skipped.`)) return;
+          const btn = reasonRow.querySelector('.gov-confirm');
+          btn.disabled = true;
+          try {
+            await api.igaRequestDecision(id, decision, comment || undefined, true);
+            if (msg) msg.innerHTML = `<div class="alert alert-success">${decision === 'APPROVE' ? 'Approved and access granted.' : 'Request rejected.'}</div>`;
+            void loadRequests();
+          } catch (e) {
+            btn.disabled = false;
+            if (msg) msg.innerHTML = `<div class="alert alert-error">${esc(e.message)}</div>`;
+          }
+        });
+      }
+      area.querySelectorAll('.gov-approve').forEach((btn) =>
+        btn.addEventListener('click', () => openDecision(btn.dataset.id, 'APPROVE')));
+      area.querySelectorAll('.gov-reject').forEach((btn) =>
+        btn.addEventListener('click', () => openDecision(btn.dataset.id, 'REJECT')));
     } catch (err) {
       area.innerHTML = errHtml(err.message);
     }

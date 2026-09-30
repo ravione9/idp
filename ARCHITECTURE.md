@@ -1136,6 +1136,14 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-09-30 — Governance report: admin approve / reject access requests
+
+**Why** — Reports → Access requests listed pending requests with no action. Admins had to find Identity Governance → Access Requests.
+
+**What changed:**
+
+- **`web/js/views-admin.js`** — Pending rows get Approve / Reject. Uses existing admin-override decision (`POST /api/iga/access-requests/:id/decision` with `adminOverride`): remaining approvers are marked decided, reject requires a reason, approve fulfills the grant immediately. Justification is shown on the row.
+
 ### (pending) — 2026-09-29 — Dashboard KPIs: pending tasks + local admins counts
 
 **Why** — Overview tiles overstated work: Pending tasks counted every `access_request_approvals` row with `PENDING` (multi-level + stale), and Local admins counted all active `local_accounts` (including password-only USER rows), not console roles.
