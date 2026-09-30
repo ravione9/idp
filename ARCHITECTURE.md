@@ -729,8 +729,10 @@ To add a new migration:
 | `GET` | `/api/iga/connectors` | Target-system connectors |
 | `POST` | `/api/iga/connectors` | Register connector |
 | `GET` | `/api/iga/connectors/:id/runs` | Connector run history |
+| `GET` | `/api/iga/connectors/:id/runs/:runId` | Single run status — polled by the console while a sync is in flight |
 | `GET` | `/api/iga/connectors/:id/runs/:runId/export` | CSV export of per-user sync results (OK / FAILED) for a run |
-| `POST` | `/api/iga/connectors/:id/sync` | Trigger sync / outbound provision (AD, LDAP, GOOGLE, GOOGLE_WORKSPACE) |
+| `POST` | `/api/iga/connectors/:id/sync` | Trigger sync / outbound provision (AD, LDAP, GOOGLE, GOOGLE_WORKSPACE); body `{ runType: 'FULL_SYNC' \| 'INCREMENTAL' }` |
+| `POST` | `/api/admin/users/:empId/resync-directory` | Re-read one employee from AD (matched by sAMAccountName link → employeeID → email) |
 | `POST` | `/api/iga/connectors/:id/harvest-entitlements` | Harvest directory groups into IGA `entitlements` catalog (OIG-style) |
 | `GET` | `/api/iga/entitlements[?appId=…]` | Entitlement catalog (any authenticated user — Request Access) |
 | `GET` | `/api/iga/entitlements/me` | My current entitlements |
@@ -762,7 +764,7 @@ To add a new migration:
 
 **Attendance ownership:** when any Attendance IGA policy is enabled, that pipeline owns Truein/SFTP fetch + suspensions. In-process scheduler ticks every 60s (guarded by Redis `withSchedLock('attendance-iga', …)`) and runs each due enabled policy independently. Keep Airflow on `/attendance-iga/run` (optional `configId`); do not also schedule `/risk-scan` for the same attendance gap policy.
 
-**Directory connector sync:** in-process scheduler ticks every 60s (`withSchedLock('connector-sync', …)`) and runs due connector syncs from `connectors.sync_schedule` (interval presets like `every:15m` or cron). Manual sync remains `POST /api/iga/connectors/:id/sync`. Connector must be `CONNECTED`/`ACTIVE` (successful Test Connection).
+**Directory connector sync:** in-process scheduler ticks every 60s (`withSchedLock('connector-sync', …)`) and runs due connector syncs from `connectors.sync_schedule` (interval presets like `every:15m` or cron). Manual sync remains `POST /api/iga/connectors/:id/sync`, with `runType: 'FULL_SYNC'` for a full re-read (Directory Sources → **Full sync**). Connector must be `CONNECTED`/`ACTIVE` (successful Test Connection). Every manual sync is **asynchronous** — the console polls `connector_runs` via the returned `runId` rather than holding the request open, because a full tenant resync outlives the proxy's gateway timeout.
 
 ---
 
@@ -1135,6 +1137,19 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 ## 15. Change log
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
+
+### (pending) — 2026-09-30 — Manual directory sync: AD full sync, async Google sync, per-user re-sync
+
+**Why** — Three gaps in getting a directory change into the portal. AD had no full sync at all (`runAdSync` hard-coded `run_type = 'INCREMENTAL'` and no UI exposed it). Google full sync ran inside the HTTP request, so a large tenant resync outlived the proxy timeout and the console reported a failure while the sync was still running. And a single user whose AD attributes changed could not be refreshed without a whole-directory run.
+
+**What changed:**
+
+- **`runAdSync(connectorId, { runType })`** + `triggerConnectorSync(…, { runType })` — AD and Google both accept `FULL_SYNC`; `POST /api/iga/connectors/:id/sync` takes `{ runType }` and returns the `runId`.
+- **`GET /api/iga/connectors/:id/runs/:runId`** — single-run status for polling; `waitForLatestRunId()` in `connector-run-lifecycle.ts` resolves the id for a fire-and-forget run.
+- **`POST /api/admin/directory/google/{full-sync,sync-now}`** — now start the sync and return immediately (`status: STARTED` + `runId`); a stale run is force-reclaimed first so a previous timeout cannot block the admin. Audit entries are written when the run finishes.
+- **`POST /api/admin/users/:empId/resync-directory`** + `resyncAdUserByEmpId()` — re-read one employee, matched by sAMAccountName link → employeeID → email (never email first, since that is what goes stale). Reports a clear conflict when the AD address already belongs to another row.
+- **Directory Sources** — per-row **Full sync** button; **Google sync settings** and the button both poll the run and report processed / OK / failed counts.
+- **User profile drawer** — **Sync from AD** button.
 
 ### (pending) — 2026-09-30 — AD sync: follow an email change instead of stranding a duplicate row
 

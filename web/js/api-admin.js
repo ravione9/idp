@@ -69,7 +69,12 @@ Object.assign(api, {
   deleteConnector:   (id) => f(`/api/iga/connectors/${id}`, { method: 'DELETE' }),
   testConnector:     (id) => f(`/api/iga/connectors/${id}/test`, { method: 'POST' }),
   syncConnector:     (id) => f(`/api/iga/connectors/${id}/sync`, { method: 'POST' }),
+  fullSyncConnector: (id) => f(`/api/iga/connectors/${id}/sync`, {
+    method: 'POST',
+    body: JSON.stringify({ runType: 'FULL_SYNC' }),
+  }),
   getConnectorRuns:  (id, limit = 10) => f(`/api/iga/connectors/${id}/runs?limit=${limit}`),
+  getConnectorRun:   (id, runId) => f(`/api/iga/connectors/${id}/runs/${runId}`),
   connectorRunExportUrl: (connectorId, runId) => `/api/iga/connectors/${connectorId}/runs/${runId}/export`,
   adAgentPackageUrl: () => '/api/iga/connectors/ad-agent-package.zip',
   listGroups:       () => f('/api/admin/groups'),
@@ -391,6 +396,8 @@ Object.assign(api, {
     return f(`/api/admin/users?${p}`);
   },
   getUserProfile:      (empId) => f(`/api/admin/users/${encodeURIComponent(empId)}`),
+  resyncUserDirectory: (empId) =>
+    f(`/api/admin/users/${encodeURIComponent(empId)}/resync-directory`, { method: 'POST' }),
   updateUserProfile:   (empId, data) => f(`/api/admin/users/${encodeURIComponent(empId)}/profile`, { method: 'PUT', body: JSON.stringify(data) }),
   createLocalUser:     (data) => f('/api/admin/users/local', { method: 'POST', body: JSON.stringify(data) }),
   exportUsers:         (source = '', state = '') =>

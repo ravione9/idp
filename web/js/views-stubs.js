@@ -5057,6 +5057,8 @@ function initSourcesTab(panel) {
         <td class="actions">
           <div class="row-actions row-actions--compact">
             <button class="btn btn-sm btn-primary ds-sync" data-id="${esc(String(c.id))}">Sync</button>
+            <button class="btn btn-sm btn-secondary ds-full-sync" data-id="${esc(String(c.id))}" data-name="${esc(c.name)}"
+              title="Re-read every user from this directory (full sync)">Full sync</button>
             <button class="btn btn-sm btn-secondary ds-test" data-id="${esc(String(c.id))}">Test</button>
             <button class="btn btn-sm btn-ghost ds-edit" data-id="${esc(String(c.id))}" data-type="${esc(c.connector_type)}" data-name="${esc(c.name)}" data-mode="${esc(c.sync_mode || '')}" data-sched="${esc(c.sync_schedule || '')}">Edit</button>
             <button class="btn btn-sm btn-ghost ds-harvest" data-id="${esc(String(c.id))}" title="Import groups/roles into IGA entitlements catalog">Harvest</button>
@@ -5139,6 +5141,25 @@ function initSourcesTab(panel) {
       });
     });
 
+    // Full sync — re-reads the whole directory; polls the run so a long job is visible
+    panel.querySelectorAll('.ds-full-sync').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`Run a FULL sync for "${btn.dataset.name}"?\n\nEvery user in the directory is re-read. On large directories this can take several minutes; it runs in the background.`)) return;
+        btn.disabled = true; btn.textContent = 'Starting…';
+        try {
+          const ref = await api.fullSyncConnector(btn.dataset.id);
+          showToast('Full sync started — running in the background.');
+          await load();
+          if (ref && ref.runId) {
+            void pollSyncRun(btn.dataset.id, ref.runId, 'Full sync');
+          }
+        } catch (e) {
+          showToast(e.message || 'Full sync failed to start', true);
+        }
+        btn.disabled = false; btn.textContent = 'Full sync';
+      });
+    });
+
     // Harvest Roles → IGA entitlements catalog (OIG-style)
     panel.querySelectorAll('.ds-harvest').forEach(btn => {
       btn.addEventListener('click', async () => {
@@ -5200,6 +5221,29 @@ function initSourcesTab(panel) {
       box-shadow:0 4px 16px rgba(0,0,0,0.25)">${esc(msg)}</div>`);
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 4000);
+  }
+
+  /** Watch a background sync run and report the outcome; syncs outlive the request. */
+  async function pollSyncRun(connectorId, runId, label) {
+    const deadline = Date.now() + 30 * 60 * 1000;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5000));
+      let run;
+      try {
+        const res = await api.getConnectorRun(connectorId, runId);
+        run = res && res.data ? res.data : null;
+      } catch { return; }
+      if (!run || run.status === 'RUNNING' || run.status === 'PENDING_AGENT') continue;
+
+      const counts = `${run.items_succeeded ?? 0} ok, ${run.items_failed ?? 0} failed`;
+      if (run.status === 'SUCCESS' || run.status === 'PARTIAL') {
+        showToast(`${label} finished — ${counts}.`);
+      } else {
+        showToast(`${label} ${String(run.status || '').toLowerCase()} — ${counts}. ${run.error_summary || ''}`.trim(), true);
+      }
+      await load();
+      return;
+    }
   }
 
   // ── step-1: choose connector type ───────────────────────────────────────────
@@ -6084,29 +6128,72 @@ function initSyncSettingsTab(panel) {
         }
       });
 
+      /**
+       * Sync runs in the background — a full resync of a large tenant used to
+       * outlive the request and surface as a gateway timeout. Start it, then
+       * watch connector_runs until it settles.
+       */
       const runSync = async (fn, label) => {
         if (!apiReady) {
           panel.querySelector('#ss-msg').innerHTML = `<div class="alert alert-warning">Cannot sync until the API is rebuilt with directory endpoints.</div>`;
           return;
         }
         const prog = panel.querySelector('#ss-sync-progress');
+        const msg = panel.querySelector('#ss-msg');
+        const label_ = panel.querySelector('#ss-prog-label');
+        const bar = panel.querySelector('#ss-prog-bar');
         prog.hidden = false;
-        panel.querySelector('#ss-prog-label').textContent = label;
-        panel.querySelector('#ss-prog-bar').style.width = '35%';
+        label_.textContent = `${label} — starting…`;
+        bar.style.width = '10%';
+
+        let started;
         try {
-          const r = await fn();
-          panel.querySelector('#ss-prog-bar').style.width = '100%';
-          panel.querySelector('#ss-msg').innerHTML = `<div class="alert alert-success">
-            ${esc(label)} complete — Added ${r.usersAdded ?? 0}, Updated ${r.usersUpdated ?? 0},
-            Disabled ${r.usersDisabled ?? 0}, Failed ${r.usersFailed ?? 0}
-            ${r.durationMs != null ? ' · ' + Math.round(r.durationMs / 1000) + 's' : ''}
-          </div>`;
-          loadLogs();
+          started = await fn();
         } catch (e) {
-          panel.querySelector('#ss-msg').innerHTML = errHtml(e.message);
-        } finally {
-          setTimeout(() => { prog.hidden = true; }, 800);
+          prog.hidden = true;
+          msg.innerHTML = errHtml(e.message);
+          return;
         }
+
+        msg.innerHTML = `<div class="alert alert-info">${esc(label)} started — running in the background. You can leave this page.</div>`;
+        bar.style.width = '35%';
+        loadLogs();
+
+        const connectorId = started && started.connectorId;
+        const runId = started && started.runId;
+        if (!connectorId || !runId) {
+          setTimeout(() => { prog.hidden = true; }, 800);
+          return;
+        }
+
+        const deadline = Date.now() + 30 * 60 * 1000;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 5000));
+          let run = null;
+          try {
+            const res = await api.getConnectorRun(connectorId, runId);
+            run = res && res.data ? res.data : null;
+          } catch { break; }
+          if (!run) break;
+
+          const processed = run.items_processed ?? 0;
+          if (run.status === 'RUNNING' || run.status === 'PENDING_AGENT') {
+            label_.textContent = `${label} — ${processed.toLocaleString()} processed…`;
+            bar.style.width = '65%';
+            continue;
+          }
+
+          bar.style.width = '100%';
+          const ok = run.status === 'SUCCESS' || run.status === 'PARTIAL';
+          msg.innerHTML = ok
+            ? `<div class="alert alert-success">${esc(label)} complete —
+                Processed ${processed}, OK ${run.items_succeeded ?? 0}, Failed ${run.items_failed ?? 0}.</div>`
+            : `<div class="alert alert-error">${esc(label)} ${esc(String(run.status || 'failed').toLowerCase())} —
+                ${esc(run.error_summary || 'See connector runs below.')}</div>`;
+          loadLogs();
+          break;
+        }
+        setTimeout(() => { prog.hidden = true; }, 800);
       };
 
       panel.querySelector('#ss-sync-now').addEventListener('click', () => runSync(() => api.googleSyncNow(), 'Sync Now'));
@@ -6576,9 +6663,12 @@ function initUsersTab(panel, me = null) {
           </div>
           <div class="pp-actions">
             <div class="pp-lifecycle" id="pp-lifecycle"></div>
+            <button type="button" class="btn btn-secondary btn-sm" id="pp-resync"
+              title="Re-read this user from Active Directory (name, email, department, title)">⟳ Sync from AD</button>
             <button type="button" class="btn btn-secondary btn-sm" id="pp-close-x" title="Close (Esc)">Close</button>
           </div>
         </div>
+        <div id="pp-resync-msg"></div>
 
         <!-- ── Tab bar ──────────────────────────────────────────────────────── -->
         <div class="pp-tabs" id="pp-tabs">
@@ -6623,6 +6713,25 @@ function initUsersTab(panel, me = null) {
     const onKey = (e) => { if (e.key === 'Escape') closePanel(); };
     overlay.querySelector('#pp-close-x').addEventListener('click', closePanel);
     document.addEventListener('keydown', onKey);
+
+    overlay.querySelector('#pp-resync').addEventListener('click', async () => {
+      const btn = overlay.querySelector('#pp-resync');
+      const msg = overlay.querySelector('#pp-resync-msg');
+      btn.disabled = true;
+      btn.textContent = 'Syncing…';
+      msg.innerHTML = '';
+      try {
+        const r = await api.resyncUserDirectory(empId);
+        const moved = r.previousEmail && r.email && r.previousEmail !== r.email;
+        msg.innerHTML = `<div class="pp-alert success" style="margin:0.75rem 1.25rem 0">✓ Synced from AD${
+          r.sam ? ` (${esc(r.sam)})` : ''}${moved ? ` — email now <strong>${esc(r.email)}</strong>` : ''}</div>`;
+        await reloadProfile(true);
+      } catch (e) {
+        msg.innerHTML = `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">⚠ ${esc(e.message)}</div>`;
+      }
+      btn.disabled = false;
+      btn.textContent = '⟳ Sync from AD';
+    });
 
     // State
     let profileData = null;

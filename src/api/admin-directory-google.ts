@@ -9,6 +9,7 @@ import { requireRole, requireAnyPortalModule } from '../auth/rbac.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import { query, queryOne } from '../db/connection.js';
 import { triggerConnectorSync } from '../services/connector-dispatcher.js';
+import { forceReclaimConnectorRuns, waitForLatestRunId } from '../services/connector-run-lifecycle.js';
 import { runGoogleFullSync, runGoogleSync } from '../services/google-sync.js';
 import {
   GOOGLE_SOURCE_ATTR_OPTIONS,
@@ -144,76 +145,76 @@ router.post('/sync', asyncHandler(async (req: Request, res: Response) => {
   res.json({ success: true, connectorId: conn.id, ref });
 }));
 
-router.post('/full-sync', asyncHandler(async (req: Request, res: Response) => {
+/**
+ * Kick off a Google sync without holding the HTTP request open.
+ *
+ * A full resync of a large tenant runs for many minutes, so waiting for it hit
+ * the proxy's gateway timeout and the console reported a failure while the sync
+ * was still running. The UI now polls `connector_runs` via the returned runId.
+ */
+async function startGoogleSync(
+  req: Request,
+  res: Response,
+  runType: 'INCREMENTAL' | 'FULL_SYNC',
+): Promise<void> {
   const conn = await findActiveGoogleConnector();
   if (!conn) {
     res.status(404).json({ error: 'No active Google Workspace connector found' });
     return;
   }
   const adminId = actor(req);
-  logger.info({ connectorId: conn.id, adminId }, 'Google full sync requested');
-  // Run synchronously so UI can show Added/Updated/Disabled/Duration
-  const result = await runGoogleFullSync(conn.id);
-  await writeDirectoryUserAudit({
-    action: 'GOOGLE_FULL_SYNC',
-    adminEmpId: adminId,
-    source: 'GOOGLE',
-    detail: {
-      runId: result.runId,
-      usersAdded: result.usersAdded,
-      usersUpdated: result.usersUpdated,
-      usersDisabled: result.usersDisabled,
-      durationMs: result.durationMs,
-      failed: result.itemsFailed,
-    },
-  });
-  await appendAuditLog(adminId, 'GOOGLE_FULL_SYNC', conn.id, {
-    runId: result.runId,
-    usersAdded: result.usersAdded,
-    usersUpdated: result.usersUpdated,
-    usersDisabled: result.usersDisabled,
-  });
+  const action = runType === 'FULL_SYNC' ? 'GOOGLE_FULL_SYNC' : 'GOOGLE_SYNC_NOW';
+  logger.info({ connectorId: conn.id, adminId, runType }, 'Google sync requested');
+
+  // Clear any run left behind by a previous timeout so the admin is never stuck.
+  await forceReclaimConnectorRuns(conn.id).catch(() => 0);
+
+  const started = runType === 'FULL_SYNC'
+    ? runGoogleFullSync(conn.id)
+    : runGoogleSync(conn.id, { runType: 'INCREMENTAL' });
+
+  started
+    .then(async (result) => {
+      await writeDirectoryUserAudit({
+        action,
+        adminEmpId: adminId,
+        source: 'GOOGLE',
+        detail: {
+          runId: result.runId,
+          usersAdded: result.usersAdded,
+          usersUpdated: result.usersUpdated,
+          usersDisabled: result.usersDisabled,
+          durationMs: result.durationMs,
+          failed: result.itemsFailed,
+        },
+      }).catch(() => undefined);
+      await appendAuditLog(adminId, action, conn.id, {
+        runId: result.runId,
+        usersAdded: result.usersAdded,
+        usersUpdated: result.usersUpdated,
+        usersDisabled: result.usersDisabled,
+      }).catch(() => undefined);
+    })
+    .catch((err) => logger.error({ connectorId: conn.id, runType, err }, 'Google sync failed'));
+
+  // Give the run row a moment to land so the client gets a runId to poll.
+  const runId = await waitForLatestRunId(conn.id);
   res.json({
-    success: result.itemsFailed === 0,
-    runId: result.runId,
+    success: true,
+    status: 'STARTED',
+    async: true,
+    runType,
     connectorId: conn.id,
-    usersAdded: result.usersAdded ?? 0,
-    usersUpdated: result.usersUpdated ?? 0,
-    usersDisabled: result.usersDisabled ?? 0,
-    usersFailed: result.itemsFailed,
-    durationMs: result.durationMs ?? 0,
-    errors: result.errors.slice(0, 25),
+    runId,
   });
+}
+
+router.post('/full-sync', asyncHandler(async (req: Request, res: Response) => {
+  await startGoogleSync(req, res, 'FULL_SYNC');
 }));
 
 router.post('/sync-now', asyncHandler(async (req: Request, res: Response) => {
-  const conn = await findActiveGoogleConnector();
-  if (!conn) {
-    res.status(404).json({ error: 'No active Google Workspace connector found' });
-    return;
-  }
-  const result = await runGoogleSync(conn.id, { runType: 'INCREMENTAL' });
-  await writeDirectoryUserAudit({
-    action: 'GOOGLE_SYNC_NOW',
-    adminEmpId: actor(req),
-    source: 'GOOGLE',
-    detail: {
-      runId: result.runId,
-      usersAdded: result.usersAdded,
-      usersUpdated: result.usersUpdated,
-      durationMs: result.durationMs,
-    },
-  });
-  res.json({
-    success: result.itemsFailed === 0,
-    runId: result.runId,
-    usersAdded: result.usersAdded ?? 0,
-    usersUpdated: result.usersUpdated ?? 0,
-    usersDisabled: result.usersDisabled ?? 0,
-    usersFailed: result.itemsFailed,
-    durationMs: result.durationMs ?? 0,
-    errors: result.errors.slice(0, 25),
-  });
+  await startGoogleSync(req, res, 'INCREMENTAL');
 }));
 
 router.get('/logs', asyncHandler(async (req: Request, res: Response) => {
