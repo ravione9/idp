@@ -18,7 +18,8 @@ import { requireRole, requirePortalModule } from '../auth/rbac.js';
 import { query, queryOne, execute } from '../db/connection.js';
 import { resetEmployeePassword } from '../services/admin-password-reset.js';
 import { reconcileDynamicGroupsForEmployee } from '../services/dynamic-groups.js';
-import { backfillAdIdentityLinkIfMissing, resyncAdUserByEmpId } from '../services/ad-sync.js';
+import { backfillAdIdentityLinkIfMissing } from '../services/ad-sync.js';
+import { resyncEmployeeFromDirectories } from '../services/directory-resync.js';
 import { assignPortalRole, revokePortalRole } from '../services/local-admin.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import logger from '../utils/logger.js';
@@ -1509,32 +1510,39 @@ router.post('/:empId/link-identity', async (req: Request, res: Response): Promis
 });
 
 // ---------------------------------------------------------------------------
-// POST /:empId/resync-directory — re-read one user from AD on demand
+// POST /:empId/resync-directory — re-read one user from AD + Google Workspace
 // ---------------------------------------------------------------------------
 router.post('/:empId/resync-directory', asyncHandler(async (req: Request, res: Response) => {
   const { empId } = req.params;
-  const emp = await queryOne<{ emp_id: string; email_corp: string | null }>(
-    `SELECT emp_id, email_corp FROM employees WHERE emp_id = ?`,
+  const emp = await queryOne<{ emp_id: string }>(
+    `SELECT emp_id FROM employees WHERE emp_id = ?`,
     [empId!],
   );
   if (!emp) { res.status(404).json({ error: 'Employee not found' }); return; }
 
-  const result = await resyncAdUserByEmpId(empId!);
-  if (!result.changed) {
-    res.status(409).json({ error: result.reason || 'Directory re-sync made no changes' });
+  // Removal is opt-out so a caller can probe without deprovisioning anyone.
+  const allowRemoval = req.body?.allowRemoval !== false;
+  const result = await resyncEmployeeFromDirectories(empId!, req.user!.empId, { allowRemoval });
+
+  if (!result.changed && !result.removed) {
+    res.status(409).json({
+      error: result.messages.join(' · ') || 'Directory re-sync made no changes',
+      ...result,
+    });
     return;
   }
 
   logger.info(
-    { empId, actor: req.user?.empId, sam: result.sam, email: result.email },
+    {
+      empId,
+      actor: req.user?.empId,
+      ad: result.ad.outcome,
+      google: result.google.outcome,
+      removed: result.removed,
+    },
     'Admin triggered single-user directory re-sync',
   );
-  res.json({
-    success: true,
-    sam: result.sam,
-    email: result.email,
-    previousEmail: emp.email_corp,
-  });
+  res.json({ success: true, ...result });
 }));
 
 // ---------------------------------------------------------------------------

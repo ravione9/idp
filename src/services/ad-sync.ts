@@ -1564,12 +1564,27 @@ export async function backfillAdIdentityLinkIfMissing(
  * sAMAccountName link → objectGUID → employeeID, then writes AD as the source
  * of truth for that row.
  */
-export async function resyncAdUserByEmpId(empId: string): Promise<{
+export type DirectoryProbeOutcome =
+  /** Account found and the employee row was written from it. */
+  | 'UPDATED'
+  /** Connector reachable, but this employee has no account there. */
+  | 'NOT_FOUND'
+  /** No usable connector — tells the caller it cannot conclude the user is gone. */
+  | 'NO_CONNECTOR'
+  /** Account found but its address belongs to a different employee row. */
+  | 'CONFLICT'
+  /** Lookup failed (bind error, timeout) — inconclusive. */
+  | 'ERROR';
+
+export interface AdResyncResult {
+  outcome: DirectoryProbeOutcome;
   changed: boolean;
   sam: string | null;
   email: string | null;
   reason?: string;
-}> {
+}
+
+export async function resyncAdUserByEmpId(empId: string): Promise<AdResyncResult> {
   const employee = await queryOne<{
     emp_id: string;
     email_corp: string | null;
@@ -1578,7 +1593,9 @@ export async function resyncAdUserByEmpId(empId: string): Promise<{
     `SELECT emp_id, email_corp, ad_object_guid FROM employees WHERE emp_id = ?`,
     [empId],
   );
-  if (!employee) return { changed: false, sam: null, email: null, reason: 'Employee not found' };
+  if (!employee) {
+    return { outcome: 'ERROR', changed: false, sam: null, email: null, reason: 'Employee not found' };
+  }
 
   const conn = await queryOne<{ id: string }>(
     `SELECT id FROM connectors
@@ -1594,7 +1611,15 @@ export async function resyncAdUserByEmpId(empId: string): Promise<{
       LIMIT 1`,
     [],
   );
-  if (!conn) return { changed: false, sam: null, email: null, reason: 'No active AD/LDAP connector configured' };
+  if (!conn) {
+    return {
+      outcome: 'NO_CONNECTOR',
+      changed: false,
+      sam: null,
+      email: null,
+      reason: 'No active AD/LDAP connector configured',
+    };
+  }
 
   const cfg = await loadConnectorConfig(conn.id);
   const dirConfig = resolveAdDirectoryConfig(
@@ -1636,6 +1661,7 @@ export async function resyncAdUserByEmpId(empId: string): Promise<{
 
     if (!entry) {
       return {
+        outcome: 'NOT_FOUND',
         changed: false,
         sam: link?.external_id ?? null,
         email: null,
@@ -1645,7 +1671,13 @@ export async function resyncAdUserByEmpId(empId: string): Promise<{
 
     const sam = getLdapAttr(entry, 'sAMAccountName').trim();
     if (!sam) {
-      return { changed: false, sam: null, email: null, reason: 'AD entry has no sAMAccountName' };
+      return {
+        outcome: 'ERROR',
+        changed: false,
+        sam: null,
+        email: null,
+        reason: 'AD entry has no sAMAccountName',
+      };
     }
 
     const adEmail = resolveAdCorporateEmail(entry, upnDomains);
@@ -1666,6 +1698,7 @@ export async function resyncAdUserByEmpId(empId: string): Promise<{
       );
       if (owner) {
         return {
+          outcome: 'CONFLICT',
           changed: false,
           sam,
           email: adEmail,
@@ -1691,10 +1724,11 @@ export async function resyncAdUserByEmpId(empId: string): Promise<{
       { empId, sam, from: employee.email_corp, to: adEmail || employee.email_corp },
       'AD sync: single user re-synced on admin request',
     );
-    return { changed: true, sam, email: adEmail || employee.email_corp };
+    return { outcome: 'UPDATED', changed: true, sam, email: adEmail || employee.email_corp };
   } catch (err) {
     logger.warn({ empId, err }, 'AD single-user resync failed');
     return {
+      outcome: 'ERROR',
       changed: false,
       sam: null,
       email: null,

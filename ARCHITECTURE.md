@@ -732,7 +732,7 @@ To add a new migration:
 | `GET` | `/api/iga/connectors/:id/runs/:runId` | Single run status — polled by the console while a sync is in flight |
 | `GET` | `/api/iga/connectors/:id/runs/:runId/export` | CSV export of per-user sync results (OK / FAILED) for a run |
 | `POST` | `/api/iga/connectors/:id/sync` | Trigger sync / outbound provision (AD, LDAP, GOOGLE, GOOGLE_WORKSPACE); body `{ runType: 'FULL_SYNC' \| 'INCREMENTAL' }` |
-| `POST` | `/api/admin/users/:empId/resync-directory` | Re-read one employee from AD (matched by sAMAccountName link → employeeID → email) |
+| `POST` | `/api/admin/users/:empId/resync-directory` | Re-read one employee from **AD + Google Workspace**; deprovisions the user when no configured directory still holds the account (body `{ allowRemoval: false }` to probe only) |
 | `POST` | `/api/iga/connectors/:id/harvest-entitlements` | Harvest directory groups into IGA `entitlements` catalog (OIG-style) |
 | `GET` | `/api/iga/entitlements[?appId=…]` | Entitlement catalog (any authenticated user — Request Access) |
 | `GET` | `/api/iga/entitlements/me` | My current entitlements |
@@ -1138,7 +1138,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-09-30 — Manual directory sync: AD full sync, async Google sync, per-user re-sync
+### (pending) — 2026-09-30 — Manual directory sync: AD + Google full sync, async runs, per-user re-sync
 
 **Why** — Three gaps in getting a directory change into the portal. AD had no full sync at all (`runAdSync` hard-coded `run_type = 'INCREMENTAL'` and no UI exposed it). Google full sync ran inside the HTTP request, so a large tenant resync outlived the proxy timeout and the console reported a failure while the sync was still running. And a single user whose AD attributes changed could not be refreshed without a whole-directory run.
 
@@ -1147,9 +1147,10 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 - **`runAdSync(connectorId, { runType })`** + `triggerConnectorSync(…, { runType })` — AD and Google both accept `FULL_SYNC`; `POST /api/iga/connectors/:id/sync` takes `{ runType }` and returns the `runId`.
 - **`GET /api/iga/connectors/:id/runs/:runId`** — single-run status for polling; `waitForLatestRunId()` in `connector-run-lifecycle.ts` resolves the id for a fire-and-forget run.
 - **`POST /api/admin/directory/google/{full-sync,sync-now}`** — now start the sync and return immediately (`status: STARTED` + `runId`); a stale run is force-reclaimed first so a previous timeout cannot block the admin. Audit entries are written when the run finishes.
-- **`POST /api/admin/users/:empId/resync-directory`** + `resyncAdUserByEmpId()` — re-read one employee, matched by sAMAccountName link → employeeID → email (never email first, since that is what goes stale). Reports a clear conflict when the AD address already belongs to another row.
+- **`POST /api/admin/users/:empId/resync-directory`** + **`src/services/directory-resync.ts`** — probes **both** directories and writes whatever each reports: `resyncAdUserByEmpId()` matches sAMAccountName link → objectGUID/employeeID → email, `resyncGoogleUserByEmpId()` matches stored Google id → primary email (never email first, since that is what goes stale). Each probe returns `UPDATED | NOT_FOUND | NO_CONNECTOR | CONFLICT | ERROR`.
+- **Absent-everywhere removal** — when every *configured* directory answers `NOT_FOUND`, the employee is deprovisioned (`deprovisionUser`, sessions + app access revoked, AD/Google links marked `DELETED`), which hides them from the Universal Directory. Never triggered by a missing connector, a bind error, or an email clash, and never for accounts with an active `local_accounts` row or with no directory link at all.
 - **Directory Sources** — per-row **Full sync** button; **Google sync settings** and the button both poll the run and report processed / OK / failed counts.
-- **User profile drawer** — **Sync from AD** button.
+- **User profile drawer** — **Sync from directory** button (confirms before removal, lists the per-source outcome).
 
 ### (pending) — 2026-09-30 — AD sync: follow an email change instead of stranding a duplicate row
 
