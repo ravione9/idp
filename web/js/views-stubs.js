@@ -6725,15 +6725,22 @@ function initUsersTab(panel, me = null) {
         const r = await api.resyncUserDirectory(empId);
         const moved = r.previousEmail && r.email && r.previousEmail !== r.email;
         const detail = (r.messages || []).map((m) => esc(m)).join(' · ');
-        msg.innerHTML = r.removed
-          ? `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">
+        if (r.removed) {
+          msg.innerHTML = `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">
               Removed from the portal — ${esc(r.removedReason || 'not found in any directory')}.
               ${detail ? `<div style="font-size:0.8rem;margin-top:0.25rem">${detail}</div>` : ''}
-            </div>`
-          : `<div class="pp-alert success" style="margin:0.75rem 1.25rem 0">✓ Synced${
+            </div>`;
+        } else if (r.directoryDisabled) {
+          msg.innerHTML = `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">⚠ Directory reports account disabled — portal access revoked${
+            moved ? ` · email now <strong>${esc(r.email)}</strong>` : ''}
+              ${detail ? `<div style="font-size:0.8rem;margin-top:0.25rem">${detail}</div>` : ''}
+            </div>`;
+        } else {
+          msg.innerHTML = `<div class="pp-alert success" style="margin:0.75rem 1.25rem 0">✓ Synced${
             moved ? ` — email now <strong>${esc(r.email)}</strong>` : ''}
               ${detail ? `<div style="font-size:0.8rem;margin-top:0.25rem">${detail}</div>` : ''}
             </div>`;
+        }
         await reloadProfile(true);
       } catch (e) {
         msg.innerHTML = `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">⚠ ${esc(e.message)}</div>`;

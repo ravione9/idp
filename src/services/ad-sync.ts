@@ -1581,6 +1581,8 @@ export interface AdResyncResult {
   changed: boolean;
   sam: string | null;
   email: string | null;
+  /** True when AD userAccountControl has ACCOUNTDISABLE set. */
+  disabled?: boolean;
   reason?: string;
 }
 
@@ -1720,11 +1722,34 @@ export async function resyncAdUserByEmpId(empId: string): Promise<AdResyncResult
     );
     await upsertAdIdentityLink(empId, sam, linkStatus);
 
+    // Mirror full inbound sync: disabled AD accounts must revoke portal access.
+    const adDisabled = linkStatus === 'DISABLED';
+    if (adDisabled) {
+      await applyDirectorySourceDisabled(empId, 'AD', 'ad_account_disabled', {
+        detail: `AD account ${sam} is disabled in Active Directory`,
+        sAMAccountName: sam,
+        uac,
+        email: adEmail || employee.email_corp,
+      });
+    } else {
+      await applyDirectorySourceEnabled(empId, 'AD', {
+        detail: `AD account ${sam} is enabled in Active Directory`,
+        sAMAccountName: sam,
+        email: adEmail || employee.email_corp,
+      });
+    }
+
     logger.info(
-      { empId, sam, from: employee.email_corp, to: adEmail || employee.email_corp },
+      { empId, sam, from: employee.email_corp, to: adEmail || employee.email_corp, adDisabled },
       'AD sync: single user re-synced on admin request',
     );
-    return { outcome: 'UPDATED', changed: true, sam, email: adEmail || employee.email_corp };
+    return {
+      outcome: 'UPDATED',
+      changed: true,
+      sam,
+      email: adEmail || employee.email_corp,
+      disabled: adDisabled,
+    };
   } catch (err) {
     logger.warn({ empId, err }, 'AD single-user resync failed');
     return {

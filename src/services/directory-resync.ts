@@ -22,6 +22,8 @@ export interface DirectoryResyncResult {
   changed: boolean;
   previousEmail: string | null;
   email: string | null;
+  /** True when AD or Google reported the account disabled/suspended (portal may be SUSPENDED_AUTO). */
+  directoryDisabled: boolean;
   /** Set when the employee was deprovisioned for being absent everywhere. */
   removed: boolean;
   removedReason?: string;
@@ -108,8 +110,15 @@ export async function resyncEmployeeFromDirectories(
   const messages: string[] = [];
   for (const [system, result] of [['AD', ad], ['GOOGLE', google]] as const) {
     const label = SOURCE_LABEL[system] ?? system;
-    if (result.outcome === 'UPDATED') messages.push(`${label}: updated`);
-    else if (result.outcome === 'NO_CONNECTOR') messages.push(`${label}: not configured`);
+    if (result.outcome === 'UPDATED') {
+      if (system === 'GOOGLE' && result.suspended) {
+        messages.push(`${label}: account suspended — portal access revoked`);
+      } else if (system === 'AD' && result.disabled) {
+        messages.push(`${label}: account disabled — portal access revoked`);
+      } else {
+        messages.push(`${label}: updated`);
+      }
+    } else if (result.outcome === 'NO_CONNECTOR') messages.push(`${label}: not configured`);
     else if (result.outcome === 'NOT_FOUND') messages.push(`${label}: no account`);
     else messages.push(`${label}: ${result.reason || result.outcome.toLowerCase()}`);
   }
@@ -150,6 +159,8 @@ export async function resyncEmployeeFromDirectories(
     [empId],
   );
 
+  const directoryDisabled = google.suspended === true || ad.disabled === true;
+
   return {
     empId,
     ad,
@@ -157,6 +168,7 @@ export async function resyncEmployeeFromDirectories(
     changed,
     previousEmail: before.email_corp,
     email: after?.email_corp ?? before.email_corp,
+    directoryDisabled,
     removed,
     ...(removedReason ? { removedReason } : {}),
     ...(removalSkippedReason ? { removalSkippedReason } : {}),
