@@ -1136,6 +1136,16 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-09-30 — Search on Groups, SAML apps, and OIDC apps lists
+
+**Why** — Long lists (21k-member directory groups, every registered SP / client) had no way to find one row.
+
+**What changed:**
+
+- **Identity → Groups → Directory Groups** — client-side search over name, type, source, and rule, with a shown/total count.
+- **Applications → SAML** — search over name, slug, entity ID, and ACS URL.
+- **Applications → OIDC / OAuth** — search over name, client ID, and redirect URIs; filter survives list reloads.
+
 ### (pending) — 2026-09-30 — Request Access: roles and entitlements do not require JIT
 
 **Why** — With no JIT application the catalog showed “Nothing new to request” and told admins to enable a workflow. Role and entitlement requests do not use that workflow. Entitlements with `requestable = 1` were also hidden when they had a directory connector id.

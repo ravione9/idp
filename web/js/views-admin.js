@@ -1287,8 +1287,7 @@ export async function viewSamlApps(me, content, opts = {}) {
     });
   }
 
-  const tableBody = apps.length
-    ? apps.map((sp) => `<tr>
+  const spRowHtml = (sp) => `<tr>
         <td class="cell-strong">${esc(sp.name)}</td>
         <td><code style="font-size:0.78rem">${esc(sp.slug)}</code></td>
         <td class="truncate muted" style="font-size:0.85rem" title="${esc(sp.entity_id)}">${esc(sp.entity_id)}</td>
@@ -1309,8 +1308,10 @@ export async function viewSamlApps(me, content, opts = {}) {
           <button class="btn btn-sm btn-danger sp-del"
             data-id="${esc(String(sp.id))}" data-name="${esc(sp.name)}">Delete</button>
         ` : ''}</td>
-      </tr>`).join('')
-    : `<tr><td colspan="7" class="empty-state"><span class="empty-icon">⛨</span>No SAML applications registered.</td></tr>`;
+      </tr>`;
+
+  const spMatches = (sp, q) => !q || [sp.name, sp.slug, sp.entity_id, sp.acs_url]
+    .some((v) => String(v || '').toLowerCase().includes(q));
 
   wrap.querySelector('#sa-area').innerHTML = `
     ${status.metadataUrl ? `<div class="alert alert-info" style="margin-bottom:1.5rem">
@@ -1320,59 +1321,77 @@ export async function viewSamlApps(me, content, opts = {}) {
     </div>` : ''}
     <div class="table-wrap">
       <div class="table-toolbar">
-        <strong>Registered applications</strong>
-        <span class="muted">${apps.length} total</span>
+        <div class="search-input"><input id="sa-search" type="search" placeholder="Search by name, slug, entity ID, or ACS URL…" autocomplete="off"></div>
+        <span class="muted" id="sa-count"></span>
       </div>
       <table>
         <thead><tr>
           <th>Name</th><th>Slug</th><th>Entity ID</th><th>ACS URL</th><th>Status</th><th>IGA</th><th>Actions</th>
         </tr></thead>
-        <tbody>${tableBody}</tbody>
+        <tbody id="sa-tbody"></tbody>
       </table>
     </div>`;
 
-  // Wire edit buttons
-  wrap.querySelectorAll('.sp-edit').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const sp = apps.find(a => String(a.id) === btn.dataset.id);
-      if (sp) openSpModal(sp);
+  function wireSpRowButtons() {
+    wrap.querySelectorAll('.sp-edit').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sp = apps.find(a => String(a.id) === btn.dataset.id);
+        if (sp) openSpModal(sp);
+      });
     });
-  });
 
-  // Wire enable/disable toggle buttons
-  wrap.querySelectorAll('.sp-toggle').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const newActive = btn.dataset.active !== '1';
-      if (!confirm(`${newActive ? 'Enable' : 'Disable'} this application?`)) return;
-      try {
-        await api.updateSamlApp(btn.dataset.id, { active: newActive });
-        viewSamlApps(me, content, opts);
-      } catch (err) { alert(err.message); }
+    wrap.querySelectorAll('.sp-toggle').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const newActive = btn.dataset.active !== '1';
+        if (!confirm(`${newActive ? 'Enable' : 'Disable'} this application?`)) return;
+        try {
+          await api.updateSamlApp(btn.dataset.id, { active: newActive });
+          viewSamlApps(me, content, opts);
+        } catch (err) { alert(err.message); }
+      });
     });
-  });
 
-  wrap.querySelectorAll('.sp-enable-jit').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      if (!confirm(`Enable Request Access for "${btn.dataset.name}"?\n\nUsers will see this app under Request Access and can request SSO (manager → admin approval).`)) return;
-      btn.disabled = true; btn.textContent = 'Enabling…';
-      try {
-        await api.enableSamlRequestAccess(btn.dataset.id);
-        viewSamlApps(me, content, opts);
-      } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'Enable Request Access'; }
+    wrap.querySelectorAll('.sp-enable-jit').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`Enable Request Access for "${btn.dataset.name}"?\n\nUsers will see this app under Request Access and can request SSO (manager → admin approval).`)) return;
+        btn.disabled = true; btn.textContent = 'Enabling…';
+        try {
+          await api.enableSamlRequestAccess(btn.dataset.id);
+          viewSamlApps(me, content, opts);
+        } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'Enable Request Access'; }
+      });
     });
-  });
 
-  // Wire delete buttons
-  wrap.querySelectorAll('.sp-del').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      if (!confirm(`Permanently delete "${btn.dataset.name}"?`)) return;
-      btn.disabled = true; btn.textContent = 'Deleting…';
-      try {
-        await api.deactivateSamlApp(btn.dataset.id);
-        viewSamlApps(me, content, opts);
-      } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'Delete'; }
+    wrap.querySelectorAll('.sp-del').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!confirm(`Permanently delete "${btn.dataset.name}"?`)) return;
+        btn.disabled = true; btn.textContent = 'Deleting…';
+        try {
+          await api.deactivateSamlApp(btn.dataset.id);
+          viewSamlApps(me, content, opts);
+        } catch (err) { alert(err.message); btn.disabled = false; btn.textContent = 'Delete'; }
+      });
     });
-  });
+  }
+
+  function renderSpRows() {
+    const q = (wrap.querySelector('#sa-search')?.value || '').trim().toLowerCase();
+    const shown = apps.filter((sp) => spMatches(sp, q));
+    wrap.querySelector('#sa-tbody').innerHTML = shown.length
+      ? shown.map(spRowHtml).join('')
+      : `<tr><td colspan="7" class="empty-state"><span class="empty-icon">⛨</span>${
+        apps.length ? 'No applications match this search.' : 'No SAML applications registered.'}</td></tr>`;
+    const countEl = wrap.querySelector('#sa-count');
+    if (countEl) {
+      countEl.textContent = q && apps.length
+        ? `${shown.length} of ${apps.length}`
+        : `${apps.length} total`;
+    }
+    wireSpRowButtons();
+  }
+
+  wrap.querySelector('#sa-search')?.addEventListener('input', renderSpRows);
+  renderSpRows();
 
   // Wire register button
   if (isSuper) {
