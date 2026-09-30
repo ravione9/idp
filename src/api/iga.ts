@@ -709,16 +709,16 @@ router.get(
     const activeOnly = String(req.query['active'] ?? '1') !== '0';
     if (activeOnly) where.push('e.active = 1');
 
-    // Request Access must not list directory-harvested groups.
     // Admin catalog: ?requestable=all | harvested-only: ?requestable=0
+    // Request Access uses requestable=1 (harvested groups stay hidden until that flag is set).
     const reqFlag = String(req.query['requestable'] ?? '1').toLowerCase();
     if (reqFlag === 'all' || reqFlag === '*') {
       /* no filter */
     } else if (reqFlag === '0' || reqFlag === 'false') {
       where.push('(e.requestable = 0 OR (e.connector_id IS NOT NULL AND e.external_id IS NOT NULL AND e.external_id != \'\'))');
     } else {
-      // default + requestable=1 — curated / app entitlements only
-      where.push('(e.requestable = 1 AND NOT (e.connector_id IS NOT NULL AND e.external_id IS NOT NULL AND e.external_id != \'\'))');
+      // requestable=1 is the catalog flag. Harvested groups stay out unless an admin sets requestable=1.
+      where.push('e.requestable = 1');
     }
 
     const rows = await safeQuery<Record<string, unknown>>(

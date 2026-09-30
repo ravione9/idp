@@ -1136,6 +1136,15 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-09-30 — Request Access: roles and entitlements do not require JIT
+
+**Why** — With no JIT application the catalog showed “Nothing new to request” and told admins to enable a workflow. Role and entitlement requests do not use that workflow. Entitlements with `requestable = 1` were also hidden when they had a directory connector id.
+
+**What changed:**
+
+- **`GET /api/iga/entitlements?requestable=1`** — honors the requestable flag only.
+- **`web/js/views-end-user.js`** — catalog copy no longer treats missing JIT as “nothing to request”; load errors are shown; entitlement page size is 200.
+
 ### (pending) — 2026-09-30 — Governance report: admin approve / reject access requests
 
 **Why** — Reports → Access requests listed pending requests with no action. Admins had to find Identity Governance → Access Requests.
