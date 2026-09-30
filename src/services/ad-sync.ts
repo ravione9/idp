@@ -1725,6 +1725,10 @@ export async function resyncAdUserByEmpId(empId: string): Promise<AdResyncResult
     // Mirror full inbound sync: disabled AD accounts must revoke portal access.
     const adDisabled = linkStatus === 'DISABLED';
     if (adDisabled) {
+      await execute(
+        `UPDATE employees SET sync_status = 'DISABLED', updated_at = UTC_TIMESTAMP() WHERE emp_id = ?`,
+        [empId],
+      );
       await applyDirectorySourceDisabled(empId, 'AD', 'ad_account_disabled', {
         detail: `AD account ${sam} is disabled in Active Directory`,
         sAMAccountName: sam,

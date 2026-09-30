@@ -10,7 +10,10 @@
 import { execute, query, queryOne } from '../db/connection.js';
 import { resyncAdUserByEmpId, type AdResyncResult } from './ad-sync.js';
 import { resyncGoogleUserByEmpId, type GoogleResyncResult } from './google-sync.js';
-import { deprovisionUser } from './user-lifecycle.js';
+import {
+  applyDirectorySourceEnabled,
+  deprovisionUser,
+} from './user-lifecycle.js';
 import { ILGState } from '../fsm/states.js';
 import logger from '../utils/logger.js';
 
@@ -33,6 +36,51 @@ export interface DirectoryResyncResult {
 }
 
 const SOURCE_LABEL: Record<string, string> = { AD: 'Active Directory', GOOGLE: 'Google Workspace' };
+
+/** Drop a stale AD/Google identity link when that directory no longer has the account. */
+async function clearAbsentDirectoryLink(empId: string, system: 'AD' | 'GOOGLE'): Promise<boolean> {
+  const result = await execute(
+    `UPDATE identity_links SET status = 'DELETED', last_synced_at = UTC_TIMESTAMP()
+      WHERE emp_id = ? AND \`system\` = ? AND status != 'DELETED'`,
+    [empId, system],
+  );
+  return (result.affectedRows ?? 0) > 0;
+}
+
+/**
+ * If the directory that auto-suspended the user is now gone (NOT_FOUND) but another
+ * directory still has an enabled account, restore portal access.
+ */
+async function reenableIfSuspendSourceAbsent(
+  empId: string,
+  ad: AdResyncResult,
+  google: GoogleResyncResult,
+): Promise<boolean> {
+  const emp = await queryOne<{ ilg_state: string }>(
+    `SELECT ilg_state FROM employees WHERE emp_id = ?`,
+    [empId],
+  );
+  if (!emp || emp.ilg_state !== ILGState.SUSPENDED_AUTO) return false;
+
+  const lastSuspend = await queryOne<{ reason_code: string }>(
+    `SELECT reason_code FROM state_transitions
+      WHERE emp_id = ? AND to_state = ?
+      ORDER BY ts DESC LIMIT 1`,
+    [empId, ILGState.SUSPENDED_AUTO],
+  ).catch(() => null);
+  if (!lastSuspend?.reason_code.startsWith('DIRECTORY_DISABLED:')) return false;
+
+  const suspendSource = lastSuspend.reason_code.slice('DIRECTORY_DISABLED:'.length) as 'AD' | 'GOOGLE';
+  const absentProbe = suspendSource === 'AD' ? ad : google;
+  const otherProbe = suspendSource === 'AD' ? google : ad;
+  if (absentProbe.outcome !== 'NOT_FOUND') return false;
+  if (otherProbe.outcome !== 'UPDATED') return false;
+  if (suspendSource === 'AD' ? google.suspended === true : ad.disabled === true) return false;
+
+  return applyDirectorySourceEnabled(empId, suspendSource, {
+    detail: `${SOURCE_LABEL[suspendSource]} account is gone; remaining directory reports active`,
+  });
+}
 
 /**
  * Decide whether an absent account should be deprovisioned.
@@ -107,6 +155,21 @@ export async function resyncEmployeeFromDirectories(
   const ad = await resyncAdUserByEmpId(empId);
   const google = await resyncGoogleUserByEmpId(empId);
 
+  // Clear stale ACTIVE/DISABLED badges when a reachable directory no longer has the account.
+  let linksCleared = false;
+  if (ad.outcome === 'NOT_FOUND') {
+    if (await clearAbsentDirectoryLink(empId, 'AD')) {
+      linksCleared = true;
+      logger.info({ empId }, 'Directory resync: cleared stale AD identity link (NOT_FOUND)');
+    }
+  }
+  if (google.outcome === 'NOT_FOUND') {
+    if (await clearAbsentDirectoryLink(empId, 'GOOGLE')) {
+      linksCleared = true;
+      logger.info({ empId }, 'Directory resync: cleared stale Google identity link (NOT_FOUND)');
+    }
+  }
+
   const messages: string[] = [];
   for (const [system, result] of [['AD', ad], ['GOOGLE', google]] as const) {
     const label = SOURCE_LABEL[system] ?? system;
@@ -123,7 +186,7 @@ export async function resyncEmployeeFromDirectories(
     else messages.push(`${label}: ${result.reason || result.outcome.toLowerCase()}`);
   }
 
-  const changed = ad.changed || google.changed;
+  let changed = ad.changed || google.changed || linksCleared;
   let removed = false;
   let removedReason: string | undefined;
   let removalSkippedReason: string | undefined;
@@ -152,6 +215,15 @@ export async function resyncEmployeeFromDirectories(
   } else if (decision.skipped) {
     removalSkippedReason = decision.skipped;
     messages.push(decision.skipped);
+  }
+
+  // Suspending directory gone + other directory still enabled → restore access.
+  if (!removed) {
+    const reenabled = await reenableIfSuspendSourceAbsent(empId, ad, google);
+    if (reenabled) {
+      changed = true;
+      messages.push('Portal access restored — suspending directory no longer has the account');
+    }
   }
 
   const after = await queryOne<{ email_corp: string | null }>(

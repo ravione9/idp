@@ -6279,8 +6279,26 @@ function initUsersTab(panel, me = null) {
   }
 
   function stateBadge(s) {
-    const map = { ACTIVE:'badge-success', SUSPENDED:'badge-warning', TERMINATED:'badge-danger', INACTIVE:'badge-neutral' };
-    return `<span class="badge ${map[s]||'badge-neutral'}">${esc(s||'—')}</span>`;
+    const map = {
+      ACTIVE: 'badge-success',
+      REACTIVATED: 'badge-success',
+      SUSPENDED: 'badge-warning',
+      SUSPENDED_AUTO: 'badge-warning',
+      SUSPENDED_HR: 'badge-warning',
+      PENDING_MGR: 'badge-info',
+      ESCALATED_HRBP: 'badge-info',
+      DEPARTED: 'badge-neutral',
+      TERMINATED: 'badge-danger',
+      DEPROVISIONED: 'badge-danger',
+      INACTIVE: 'badge-neutral',
+    };
+    const label = ({
+      SUSPENDED_AUTO: 'SUSPENDED',
+      SUSPENDED_HR: 'SUSPENDED',
+      REACTIVATED: 'ACTIVE',
+      DEPROVISIONED: 'REMOVED',
+    })[s] || s || '—';
+    return `<span class="badge ${map[s] || 'badge-neutral'}">${esc(label)}</span>`;
   }
 
   /** identity_sources may be string, array, or JSON-serialized Buffer — never call .split blindly. */
@@ -6434,6 +6452,10 @@ function initUsersTab(panel, me = null) {
       if (seq !== loadSeq) return; // stale response — a newer search already started
       allUsers = Array.isArray(r) ? r : (r?.data ?? []);
       listTotal = Array.isArray(r) ? allUsers.length : Number(r?.total ?? allUsers.length);
+      if (listTotal > 0 && listOffset >= listTotal && !opts._reclamped) {
+        listOffset = 0;
+        return loadUsers(q, state, source, { ...opts, resetPage: false, _reclamped: true });
+      }
       listStats = {
         withAd: Number(r?.stats?.withAd ?? 0),
         adAccounts: Number(r?.stats?.adAccounts ?? 0),
@@ -6495,7 +6517,9 @@ function initUsersTab(panel, me = null) {
     const rows = users.map(u => {
       try {
         const sources = parseIdentitySources(u.identity_sources);
-        const badges  = sources.length ? sources.map(srcBadge).join('') : srcBadge('LOCAL');
+        const badges = sources.length
+          ? sources.map(srcBadge).join('')
+          : (u.local_active ? srcBadge('LOCAL') : '<span class="badge badge-neutral">—</span>');
         const displayId = u.employee_number || u.emp_id;
         const init = String(u.full_name || '?').split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase();
         const checked = selected.has(u.emp_id) ? 'checked' : '';
@@ -6774,6 +6798,10 @@ function initUsersTab(panel, me = null) {
           msg.innerHTML = `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">⚠ Directory reports account disabled — portal access revoked${
             moved ? ` · email now <strong>${esc(r.email)}</strong>` : ''}
               ${detail ? `<div style="font-size:0.8rem;margin-top:0.25rem">${detail}</div>` : ''}
+            </div>`;
+        } else if (r.noOp) {
+          msg.innerHTML = `<div class="pp-alert success" style="margin:0.75rem 1.25rem 0">✓ Already up to date${
+            detail ? `<div style="font-size:0.8rem;margin-top:0.25rem">${detail}</div>` : ''}
             </div>`;
         } else {
           msg.innerHTML = `<div class="pp-alert success" style="margin:0.75rem 1.25rem 0">✓ Synced${
