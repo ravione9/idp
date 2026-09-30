@@ -29,9 +29,27 @@ export function isLikelySpOAuthLaunchUrl(urlStr: string): boolean {
     if (/\/oauth2?\/(authorize|login)/.test(path)) return true;
     if (path.includes('/sso') && !path.includes('callback')) return true;
     if (path.endsWith('/oauth') && !path.includes('callback')) return true;
+    // GitLab omniauth: /users/auth/<provider> starts the flow, /callback receives it.
+    if (/\/users\/auth\/[^/]+$/.test(path)) return true;
     return false;
   } catch {
     return false;
+  }
+}
+
+/**
+ * GitLab (omniauth): the SSO button hits `/users/auth/<provider>` and the
+ * registered redirect_uri is that same path with `/callback` appended.
+ */
+export function inferOmniauthStyleLaunchUrl(redirectUri: string): string | null {
+  const trimmed = redirectUri.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    const match = url.pathname.match(/^(.*\/users\/auth\/[^/]+)\/callback\/?$/i);
+    return match ? `${url.origin}${match[1]}` : null;
+  } catch {
+    return null;
   }
 }
 
@@ -80,18 +98,17 @@ export function pickOidcSpLaunchUrl(redirectUris: string[]): string | null {
     if (grafana) return grafana;
   }
 
-  // Last resort: only if a single redirect looks like an OAuth callback path we can rewrite
   for (const uri of cleaned) {
-    try {
-      const url = new URL(uri);
-      const path = url.pathname.toLowerCase();
-      if (path.includes('callback') || path.includes('redirect')) continue;
-    } catch {
-      continue;
-    }
+    const omniauth = inferOmniauthStyleLaunchUrl(uri);
+    if (omniauth) return omniauth;
   }
 
   return null;
+}
+
+/** Derive a launch URL from any known SP convention. */
+function inferLaunchUrl(candidate: string): string | null {
+  return inferGrafanaStyleLaunchUrl(candidate) || inferOmniauthStyleLaunchUrl(candidate);
 }
 
 /** True when a stored portal launch URL still targets the same site as current redirects. */
@@ -129,10 +146,12 @@ export async function resolveOidcSpLaunchUrl(
     const configured = cfg['portalLaunchUrl'] ?? cfg['portal_launch_url'];
     if (typeof configured === 'string' && configured.trim()) {
       const url = configured.trim();
-      // Prefer stored only when it still matches current redirect hosts; otherwise re-derive.
+      // An admin-entered URL is authoritative — heuristics must not override it.
+      if (cfg['portalLaunchUrlSource'] === 'EXPLICIT') return url;
+      // Inferred values are only trusted while they still match a redirect host.
       if (storedLaunchMatchesRedirects(url, redirectUris)) {
         if (isLikelySpOAuthLaunchUrl(url)) return url;
-        const repaired = inferGrafanaStyleLaunchUrl(url) || pickOidcSpLaunchUrl(redirectUris);
+        const repaired = inferLaunchUrl(url) || pickOidcSpLaunchUrl(redirectUris);
         if (repaired) return repaired;
       }
     }
@@ -160,12 +179,28 @@ export async function ensureOidcProtocolLaunchConfig(params: {
   const cfg = parseConfig(existing?.config);
   const storedRaw = cfg['portalLaunchUrl'] ?? cfg['portal_launch_url'];
   const stored = typeof storedRaw === 'string' ? storedRaw.trim() : '';
+  const storedWasExplicit = cfg['portalLaunchUrlSource'] === 'EXPLICIT';
   const explicit = params.portalLaunchUrl?.trim() || null;
   const inferred = pickOidcSpLaunchUrl(params.redirectUris);
 
-  let launch: string | null = null;
+  // Admin input wins verbatim. Requiring it to match an SP convention silently
+  // dropped valid entrypoints (e.g. GitLab /users/auth/<provider>).
   if (explicit) {
-    launch = isLikelySpOAuthLaunchUrl(explicit) ? explicit : inferGrafanaStyleLaunchUrl(explicit);
+    await upsertAppProtocolConfig(params.appId, 'OIDC', {
+      ...cfg,
+      clientId: params.clientId,
+      redirectUris: params.redirectUris,
+      portalLaunchUrl: explicit,
+      portalLaunchUrlSource: 'EXPLICIT',
+    });
+    return explicit;
+  }
+
+  let launch: string | null = null;
+
+  // Keep an admin-entered URL when only redirect URIs were edited.
+  if (stored && storedWasExplicit && !params.refreshFromRedirects) {
+    launch = stored;
   }
 
   // Redirect URI edit: prefer newly inferred launch over an old host still in protocol config.
@@ -186,7 +221,7 @@ export async function ensureOidcProtocolLaunchConfig(params: {
     launch = inferred;
   }
   if (!launch && stored && storedLaunchMatchesRedirects(stored, params.redirectUris)) {
-    launch = inferGrafanaStyleLaunchUrl(stored);
+    launch = inferLaunchUrl(stored);
   }
   if (!launch) return null;
 
@@ -195,6 +230,7 @@ export async function ensureOidcProtocolLaunchConfig(params: {
     clientId: params.clientId,
     redirectUris: params.redirectUris,
     portalLaunchUrl: launch,
+    portalLaunchUrlSource: 'INFERRED',
   };
   await upsertAppProtocolConfig(params.appId, 'OIDC', merged);
   return launch;

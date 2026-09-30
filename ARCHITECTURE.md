@@ -1136,6 +1136,15 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-09-30 — Portal launch URL: honor admin input, support GitLab
+
+**Why** — Saving a Portal launch URL silently did nothing: an explicit value was kept only when it matched a Grafana-style pattern, so GitLab's `/users/auth/openid_connect` was discarded and the field reloaded empty. A GitLab client that registers only the `/callback` redirect also had no inferable launch URL.
+
+**What changed:**
+
+- **`src/oidc/portal-launch.ts`** — an admin-entered URL is stored verbatim and tagged `portalLaunchUrlSource: 'EXPLICIT'`; heuristics only apply to inferred values. New `inferOmniauthStyleLaunchUrl()` derives `/users/auth/<provider>` from its `/callback` redirect (GitLab).
+- **`src/oidc/portal-launch.test.ts`** — GitLab omniauth derivation and entrypoint detection.
+
 ### (pending) — 2026-09-30 — Search on Groups, SAML apps, and OIDC apps lists
 
 **Why** — Long lists (21k-member directory groups, every registered SP / client) had no way to find one row.
@@ -1177,7 +1186,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 **What changed:**
 
-- **`src/oidc/portal-launch.ts`** — discard stored launch when its origin no longer matches current redirect URIs; `refreshFromRedirects` on redirect-only saves re-derives the tile URL.
+- **`src/oidc/portal-launch.ts`** — discard stored *inferred* launch when its origin no longer matches current redirect URIs; `refreshFromRedirects` on redirect-only saves re-derives the tile URL.
 - **`src/api/config-oidc-clients.ts`** — pass `refreshFromRedirects` on PUT when redirects change without an explicit `portal_launch_url`; GET returns `portal_launch_url`.
 - **`web/js/views-stubs.js`** — Edit application modal: Portal launch URL field (blank = re-derive from redirects).
 - **`src/oidc/portal-launch.test.ts`** — stale-host vs matching-host cases.
