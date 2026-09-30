@@ -6325,7 +6325,11 @@ function initUsersTab(panel, me = null) {
       </div>
       <div class="ent-panel-body">
         <div class="filter-toolbar ds-users-filters">
-          <input class="form-input filter-toolbar-search" id="ud-search" placeholder="Search name, email, employee ID…">
+          <div class="ud-search-wrap" style="position:relative;flex:1;min-width:200px;max-width:360px">
+            <input class="form-input filter-toolbar-search" id="ud-search" type="search" placeholder="Search name, email, employee ID, AD id…" autocomplete="off" style="width:100%;padding-right:2rem">
+            <button type="button" id="ud-search-clear" class="btn btn-sm btn-ghost" title="Clear search" hidden
+              style="position:absolute;right:4px;top:50%;transform:translateY(-50%);padding:0.15rem 0.4rem;line-height:1;border:none;background:transparent;color:var(--muted,#888);cursor:pointer">×</button>
+          </div>
           <select class="form-select" id="ud-src-filter">
             <option value="">All sources</option>
             <option value="AD">Active Directory</option>
@@ -6374,6 +6378,9 @@ function initUsersTab(panel, me = null) {
   let listOffset = 0;
   let listTotal = 0;
   let listStats = { withAd: 0, adAccounts: 0, withGoogle: 0, localOnly: 0 };
+  /** Ignore out-of-order list responses (empty search is slow; typed search is fast). */
+  let loadSeq = 0;
+  let lastSearchQ = '';
 
   function toast(msg, type = 'success') {
     const el = panel.querySelector('#ud-toast');
@@ -6391,10 +6398,32 @@ function initUsersTab(panel, me = null) {
     };
   }
 
+  function getFilters() {
+    return {
+      q:      panel.querySelector('#ud-search')?.value?.trim() || '',
+      state:  panel.querySelector('#ud-state-filter')?.value || '',
+      source: panel.querySelector('#ud-src-filter')?.value || '',
+    };
+  }
+
+  function syncSearchClear() {
+    const clearBtn = panel.querySelector('#ud-search-clear');
+    const q = panel.querySelector('#ud-search')?.value || '';
+    if (clearBtn) clearBtn.hidden = !q.trim();
+  }
+
+  function refreshUsers(opts = {}) {
+    const f = getFilters();
+    return loadUsers(f.q, f.state, f.source, opts);
+  }
+
   // ── Load & render user list ──────────────────────────────────────────────────
   async function loadUsers(q = '', state = '', source = '', opts = {}) {
     const resetPage = opts.resetPage !== false;
     if (resetPage) listOffset = 0;
+    const seq = ++loadSeq;
+    lastSearchQ = q;
+    syncSearchClear();
     panel.querySelector('#ud-table-area').innerHTML = loading();
     try {
       const includeInactive = state === '__all__';
@@ -6402,6 +6431,7 @@ function initUsersTab(panel, me = null) {
       const r = await api.listUsersUnified(
         q, apiState, source, PAGE_SIZE, listOffset, includeInactive, currentFilters(),
       );
+      if (seq !== loadSeq) return; // stale response — a newer search already started
       allUsers = Array.isArray(r) ? r : (r?.data ?? []);
       listTotal = Array.isArray(r) ? allUsers.length : Number(r?.total ?? allUsers.length);
       listStats = {
@@ -6415,6 +6445,7 @@ function initUsersTab(panel, me = null) {
       renderStats();
       renderTable(allUsers);
     } catch(e) {
+      if (seq !== loadSeq) return;
       panel.querySelector('#ud-table-area').innerHTML = errHtml(e.message);
     }
   }
@@ -6444,10 +6475,19 @@ function initUsersTab(panel, me = null) {
 
   function renderTable(users) {
     if (!users.length) {
+      const q = lastSearchQ || getFilters().q;
+      const state = getFilters().state;
+      const suspendedHint = q && state === ''
+        ? `<p class="muted" style="margin-top:0.5rem;font-size:0.85rem">
+             Searching only <strong>Available</strong> (active) users.
+             Switch to <strong>Suspended</strong> or <strong>All states</strong> if the account may be disabled in Google/AD.
+           </p>`
+        : '';
       panel.querySelector('#ud-table-area').innerHTML = `
         <div class="empty-panel ds-empty-panel ds-empty-panel--compact">
           <div class="ds-empty-icon">${svgIcon('users')}</div>
-          <p class="muted">No users match your filters.</p>
+          <p class="muted">${q ? `No users match “${esc(q)}”.` : 'No users match your filters.'}</p>
+          ${suspendedHint}
         </div>`;
       return;
     }
@@ -6955,7 +6995,7 @@ function initUsersTab(panel, me = null) {
         overlay.querySelector('#pp-edit-profile')?.addEventListener('click', () => {
           openEditProfileModal(emp, async () => {
             await reloadProfile(true);
-            try { await loadUsers(); } catch { /* list may not be visible */ }
+            try { await refreshUsers(); } catch { /* list may not be visible */ }
           });
         });
       }
@@ -7508,8 +7548,7 @@ function initUsersTab(panel, me = null) {
         toast(res.generatedPassword
           ? `User created. Temporary password: ${res.generatedPassword}`
           : 'User created successfully.');
-        const f = getFilters();
-        loadUsers(f.q, f.state, f.source);
+        refreshUsers();
         if (res.empId) openProfileDrawer(res.empId);
       } catch (e) {
         bd.querySelector('#cu-err').innerHTML = errHtml(e.message);
@@ -7709,8 +7748,7 @@ function initUsersTab(panel, me = null) {
           a.click();
         });
         toast(`Bulk import: ${imported} created, ${updated} updated, ${failed} failed`);
-        const f = getFilters();
-        loadUsers(f.q, f.state, f.source);
+        refreshUsers();
       } catch (err) {
         bd.querySelector('#bu-err').innerHTML = errHtml(err.message);
       }
@@ -7891,46 +7929,38 @@ function initUsersTab(panel, me = null) {
   }
 
   // ── Wire up search / filters ─────────────────────────────────────────────────
-  function getFilters() {
-    return {
-      q:      panel.querySelector('#ud-search').value.trim(),
-      state:  panel.querySelector('#ud-state-filter').value,
-      source: panel.querySelector('#ud-src-filter').value,
-    };
-  }
-
   panel.querySelector('#ud-search').addEventListener('input', () => {
+    syncSearchClear();
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => {
-      const f = getFilters();
-      loadUsers(f.q, f.state, f.source);
-    }, 350);
+    searchTimer = setTimeout(() => refreshUsers(), 350);
+  });
+  panel.querySelector('#ud-search').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    clearTimeout(searchTimer);
+    refreshUsers();
+  });
+  panel.querySelector('#ud-search-clear')?.addEventListener('click', () => {
+    const input = panel.querySelector('#ud-search');
+    if (input) input.value = '';
+    syncSearchClear();
+    clearTimeout(searchTimer);
+    refreshUsers();
   });
   persistSearch(panel.querySelector('#ud-search'), 'user-directory');
+  syncSearchClear();
 
   ['#ud-src-filter', '#ud-state-filter'].forEach(sel => {
-    panel.querySelector(sel).addEventListener('change', () => {
-      const f = getFilters();
-      loadUsers(f.q, f.state, f.source);
-    });
+    panel.querySelector(sel).addEventListener('change', () => refreshUsers());
   });
 
-  panel.querySelector('#ud-refresh-btn').addEventListener('click', () => {
-    const f = getFilters();
-    loadUsers(f.q, f.state, f.source);
-  });
+  panel.querySelector('#ud-refresh-btn').addEventListener('click', () => refreshUsers());
 
   ['#ud-dept-filter', '#ud-mgr-filter', '#ud-loc-filter', '#ud-type-filter'].forEach((sel) => {
-    panel.querySelector(sel)?.addEventListener('change', () => {
-      const f = getFilters();
-      loadUsers(f.q, f.state, f.source);
-    });
+    panel.querySelector(sel)?.addEventListener('change', () => refreshUsers());
     panel.querySelector(sel)?.addEventListener('input', () => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        const f = getFilters();
-        loadUsers(f.q, f.state, f.source);
-      }, 350);
+      searchTimer = setTimeout(() => refreshUsers(), 350);
     });
   });
 
@@ -7969,16 +7999,14 @@ function initUsersTab(panel, me = null) {
     try {
       const r = await api.bulkUserAction({ action, empIds });
       toast(`Bulk ${action}: ${r.succeeded} succeeded, ${r.failed} failed`, r.failed ? 'error' : 'success');
-      const f = getFilters();
-      loadUsers(f.q, f.state, f.source);
+      refreshUsers();
     } catch (e) {
       toast(e.message, 'error');
     }
   });
 
   // ── Initial load ─────────────────────────────────────────────────────────────
-  const f0 = getFilters();
-  loadUsers(f0.q, f0.state, f0.source);
+  refreshUsers();
 }
 
 // ─── 11. Business Roles ───────────────────────────────────────────────────────

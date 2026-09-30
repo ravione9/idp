@@ -573,7 +573,7 @@ To add a new migration:
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/api/admin/dashboard` | Aggregate stats |
-| `GET` | `/api/admin/users` | Paginated employee list (search, state, identity source filter). By default returns only portal-accessible users (`ACTIVE`, `REACTIVATED`); pass `includeInactive=1` or `state=SUSPENDED` to include suspended accounts |
+| `GET` | `/api/admin/users` | Paginated employee list (`q` = name / email / emp id / AD id / `@domain`; state; identity source). Email queries match local-part variants. By default returns only portal-accessible users (`ACTIVE`, `REACTIVATED`); pass `includeInactive=1` or `state=SUSPENDED` to include suspended accounts |
 | `GET` | `/api/admin/users/:empId` | Full profile: employee, identity links, sessions, password writeback log |
 | `POST` | `/api/admin/users/local` | Create local employee + password account |
 | `PATCH` | `/api/admin/users/:empId/role` | Assign/revoke portal administrator access (`local_accounts` only; does not change job designation) |
@@ -1137,6 +1137,15 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 ## 15. Change log
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
+
+### (pending) — 2026-09-30 — Universal Directory search: stop stale results, smarter email match
+
+**Why** — Typing an email (e.g. `vaneet.goyal@lenskart.com`) left the search box filled while the table still showed ~32k unfiltered users. The unfiltered list request is slow; a later empty/partial response overwrote the filtered one. Closing the profile editor also called `loadUsers()` with no query. Dotted names like `vaneet.goyal` were misclassified as email-domain filters.
+
+**What changed:**
+
+- **`web/js/views-stubs.js`** — request-sequence guard so stale list responses are ignored; `refreshUsers()` always re-reads current filters; Enter-to-search and clear (×); empty-state hint when Available filter may hide suspended accounts.
+- **`src/api/admin-users.ts`** — classify `user@domain` vs domain vs general; match local-part variants (`vaneet.goyal` → `vaneet.goyal2@…`); AND multi-word name tokens; search first/last name and identity-link external ids; domain mode only for real TLDs / multi-label hosts.
 
 ### `ebe3510` — 2026-09-30 — Per-user directory resync: honor Google suspend / AD disable
 

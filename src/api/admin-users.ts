@@ -100,21 +100,73 @@ async function isUserExcludedFromPolicyMfa(empId: string): Promise<boolean> {
   }
 }
 
-/** Detect email-domain style queries (e.g. fos.lenskart.in or @fos.lenskart.in). */
-function parseDirectorySearchQuery(raw: string): { mode: 'domain' | 'general'; domain?: string; text: string } {
+type DirectorySearchParsed =
+  | { mode: 'domain'; domain: string; text: string }
+  | { mode: 'email'; localPart: string; domain: string; text: string }
+  | { mode: 'general'; text: string };
+
+/** True for corporate domain filters (e.g. lenskart.com, fos.lenskart.in) — not dotted names like vaneet.goyal. */
+function looksLikeEmailDomain(candidate: string): boolean {
+  if (!candidate.includes('.') || candidate.includes(' ') || candidate.includes('@')) return false;
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(candidate)) {
+    return false;
+  }
+  // Multi-label host (a.b.c) is always treated as a domain.
+  if ((candidate.match(/\./g) ?? []).length >= 2) return true;
+  // Single-dot: only when the right-hand side looks like a TLD, not a surname.
+  return /\.(com|co|in|sg|net|org|io|ai|cloud|corp|local|internal|edu|gov)$/i.test(candidate);
+}
+
+/**
+ * Classify Universal Directory search:
+ * - domain: `@fos.lenskart.in` / `lenskart.com` → mailbox suffix match
+ * - email:  `user@domain` → exact / local-part / domain-aware match
+ * - general: name, emp id, username, AD/Google external id
+ */
+function parseDirectorySearchQuery(raw: string): DirectorySearchParsed {
   const text = raw.trim();
   if (!text) return { mode: 'general', text };
 
+  const emailMatch = text.match(/^([^@\s]+)@([^@\s]+)$/i);
+  if (emailMatch?.[1] && emailMatch[2] && looksLikeEmailDomain(emailMatch[2].toLowerCase())) {
+    return {
+      mode: 'email',
+      localPart: emailMatch[1].toLowerCase(),
+      domain: emailMatch[2].toLowerCase(),
+      text,
+    };
+  }
+
   const candidate = text.replace(/^@+/, '').toLowerCase();
-  if (
-    candidate.includes('.')
-    && !candidate.includes(' ')
-    && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(candidate)
-  ) {
+  if (looksLikeEmailDomain(candidate)) {
     return { mode: 'domain', domain: candidate, text };
   }
 
   return { mode: 'general', text };
+}
+
+/** Shared name / id / directory-link predicates for a LIKE pattern. */
+function pushGeneralDirectorySearch(
+  where: string[],
+  params: unknown[],
+  like: string,
+): void {
+  where.push(`(
+    LOWER(COALESCE(e.full_name, '')) LIKE ?
+    OR LOWER(COALESCE(e.first_name, '')) LIKE ?
+    OR LOWER(COALESCE(e.last_name, '')) LIKE ?
+    OR LOWER(COALESCE(e.email_corp, '')) LIKE ?
+    OR e.emp_id LIKE ?
+    OR e.employee_number LIKE ?
+    OR LOWER(COALESCE(e.username, '')) LIKE ?
+    OR EXISTS (
+      SELECT 1 FROM identity_links ilx
+       WHERE ilx.emp_id = e.emp_id
+         AND ilx.status != 'DELETED'
+         AND LOWER(COALESCE(ilx.external_id, '')) LIKE ?
+    )
+  )`);
+  params.push(like, like, like, like, like, like, like, like);
 }
 
 // ---------------------------------------------------------------------------
@@ -138,18 +190,62 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
 
   if (search) {
     const parsed = parseDirectorySearchQuery(search);
-    if (parsed.mode === 'domain' && parsed.domain) {
-      const domainLike = `%@${parsed.domain}`;
+    if (parsed.mode === 'domain') {
+      // Prefer mailbox-suffix match; still allow the raw text as a fallback substring.
       where.push(`(
-        LOWER(e.email_corp) LIKE ?
-        OR e.full_name LIKE ? OR e.emp_id LIKE ? OR e.employee_number LIKE ? OR e.username LIKE ?
+        LOWER(COALESCE(e.email_corp, '')) LIKE ?
+        OR LOWER(COALESCE(e.full_name, '')) LIKE ?
+        OR e.emp_id LIKE ?
+        OR e.employee_number LIKE ?
+        OR LOWER(COALESCE(e.username, '')) LIKE ?
       )`);
-      const like = `%${parsed.text}%`;
-      params.push(domainLike, like, like, like, like);
+      const like = `%${parsed.text.toLowerCase()}%`;
+      params.push(`%@${parsed.domain}`, like, like, like, like);
+    } else if (parsed.mode === 'email') {
+      // Exact address, local-part variants (vaneet.goyal → vaneet.goyal2@…), and general fields.
+      where.push(`(
+        LOWER(COALESCE(e.email_corp, '')) = ?
+        OR LOWER(COALESCE(e.email_corp, '')) LIKE ?
+        OR LOWER(COALESCE(e.email_corp, '')) LIKE ?
+        OR LOWER(COALESCE(e.full_name, '')) LIKE ?
+        OR LOWER(COALESCE(e.first_name, '')) LIKE ?
+        OR LOWER(COALESCE(e.last_name, '')) LIKE ?
+        OR e.emp_id LIKE ?
+        OR e.employee_number LIKE ?
+        OR LOWER(COALESCE(e.username, '')) LIKE ?
+        OR EXISTS (
+          SELECT 1 FROM identity_links ilx
+           WHERE ilx.emp_id = e.emp_id
+             AND ilx.status != 'DELETED'
+             AND LOWER(COALESCE(ilx.external_id, '')) LIKE ?
+        )
+      )`);
+      const exact = `${parsed.localPart}@${parsed.domain}`;
+      const localAtDomain = `${parsed.localPart}%@${parsed.domain}`;
+      const contains = `%${parsed.text.toLowerCase()}%`;
+      const localLike = `%${parsed.localPart}%`;
+      params.push(
+        exact,
+        localAtDomain,
+        contains,
+        localLike,
+        localLike,
+        localLike,
+        localLike,
+        localLike,
+        localLike,
+        localLike,
+      );
     } else {
-      where.push('(e.full_name LIKE ? OR e.email_corp LIKE ? OR e.emp_id LIKE ? OR e.employee_number LIKE ? OR e.username LIKE ?)');
-      const like = `%${search}%`;
-      params.push(like, like, like, like, like);
+      const tokens = parsed.text.toLowerCase().split(/\s+/).filter((t) => t.length > 0);
+      if (tokens.length > 1) {
+        // "Vaneet Goyal" → every token must match name/email/id (AND), so noise drops.
+        for (const token of tokens) {
+          pushGeneralDirectorySearch(where, params, `%${token}%`);
+        }
+      } else {
+        pushGeneralDirectorySearch(where, params, `%${parsed.text.toLowerCase()}%`);
+      }
     }
   }
   if (employeeId) {
