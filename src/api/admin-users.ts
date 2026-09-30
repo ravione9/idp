@@ -106,15 +106,26 @@ type DirectorySearchParsed =
   | { mode: 'general'; text: string };
 
 /** True for corporate domain filters (e.g. lenskart.com, fos.lenskart.in) — not dotted names like vaneet.goyal. */
-function looksLikeEmailDomain(candidate: string): boolean {
+function looksLikeEmailDomain(candidate: string, opts: { hadAtPrefix?: boolean } = {}): boolean {
   if (!candidate.includes('.') || candidate.includes(' ') || candidate.includes('@')) return false;
   if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(candidate)) {
     return false;
   }
-  // Multi-label host (a.b.c) is always treated as a domain.
-  if ((candidate.match(/\./g) ?? []).length >= 2) return true;
-  // Single-dot: only when the right-hand side looks like a TLD, not a surname.
-  return /\.(com|co|in|sg|net|org|io|ai|cloud|corp|local|internal|edu|gov)$/i.test(candidate);
+  if (!/\.(com|co|in|sg|net|org|io|ai|cloud|corp|local|internal|edu|gov)$/i.test(candidate)) {
+    return false;
+  }
+  const labels = candidate.split('.');
+  // Single-dot: lenskart.com
+  if (labels.length === 2) return true;
+  // Classic 3-label corp domain: fos.lenskart.in
+  if (labels.length === 3) return true;
+  // Longer hosts only when explicitly marked with @ (avoids john.fos.lenskart.in as domain mode)
+  return opts.hadAtPrefix === true;
+}
+
+/** Escape LIKE wildcards in user search input. */
+function escapeLike(raw: string): string {
+  return raw.replace(/[\\%_]/g, (ch) => `\\${ch}`);
 }
 
 /**
@@ -137,8 +148,9 @@ function parseDirectorySearchQuery(raw: string): DirectorySearchParsed {
     };
   }
 
+  const hadAtPrefix = text.startsWith('@');
   const candidate = text.replace(/^@+/, '').toLowerCase();
-  if (looksLikeEmailDomain(candidate)) {
+  if (looksLikeEmailDomain(candidate, { hadAtPrefix })) {
     return { mode: 'domain', domain: candidate, text };
   }
 
@@ -152,18 +164,18 @@ function pushGeneralDirectorySearch(
   like: string,
 ): void {
   where.push(`(
-    LOWER(COALESCE(e.full_name, '')) LIKE ?
-    OR LOWER(COALESCE(e.first_name, '')) LIKE ?
-    OR LOWER(COALESCE(e.last_name, '')) LIKE ?
-    OR LOWER(COALESCE(e.email_corp, '')) LIKE ?
-    OR e.emp_id LIKE ?
-    OR e.employee_number LIKE ?
-    OR LOWER(COALESCE(e.username, '')) LIKE ?
+    LOWER(COALESCE(e.full_name, '')) LIKE ? ESCAPE '\\\\'
+    OR LOWER(COALESCE(e.first_name, '')) LIKE ? ESCAPE '\\\\'
+    OR LOWER(COALESCE(e.last_name, '')) LIKE ? ESCAPE '\\\\'
+    OR LOWER(COALESCE(e.email_corp, '')) LIKE ? ESCAPE '\\\\'
+    OR LOWER(COALESCE(e.emp_id, '')) LIKE ? ESCAPE '\\\\'
+    OR LOWER(COALESCE(e.employee_number, '')) LIKE ? ESCAPE '\\\\'
+    OR LOWER(COALESCE(e.username, '')) LIKE ? ESCAPE '\\\\'
     OR EXISTS (
       SELECT 1 FROM identity_links ilx
        WHERE ilx.emp_id = e.emp_id
          AND ilx.status != 'DELETED'
-         AND LOWER(COALESCE(ilx.external_id, '')) LIKE ?
+         AND LOWER(COALESCE(ilx.external_id, '')) LIKE ? ESCAPE '\\\\'
     )
   )`);
   params.push(like, like, like, like, like, like, like, like);
@@ -191,39 +203,46 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
   if (search) {
     const parsed = parseDirectorySearchQuery(search);
     if (parsed.mode === 'domain') {
-      // Prefer mailbox-suffix match; still allow the raw text as a fallback substring.
+      // Prefer mailbox-suffix match; also match directory external ids ending in @domain.
       where.push(`(
-        LOWER(COALESCE(e.email_corp, '')) LIKE ?
-        OR LOWER(COALESCE(e.full_name, '')) LIKE ?
-        OR e.emp_id LIKE ?
-        OR e.employee_number LIKE ?
-        OR LOWER(COALESCE(e.username, '')) LIKE ?
-      )`);
-      const like = `%${parsed.text.toLowerCase()}%`;
-      params.push(`%@${parsed.domain}`, like, like, like, like);
-    } else if (parsed.mode === 'email') {
-      // Exact address, local-part variants (vaneet.goyal → vaneet.goyal2@…), and general fields.
-      where.push(`(
-        LOWER(COALESCE(e.email_corp, '')) = ?
-        OR LOWER(COALESCE(e.email_corp, '')) LIKE ?
-        OR LOWER(COALESCE(e.email_corp, '')) LIKE ?
-        OR LOWER(COALESCE(e.full_name, '')) LIKE ?
-        OR LOWER(COALESCE(e.first_name, '')) LIKE ?
-        OR LOWER(COALESCE(e.last_name, '')) LIKE ?
-        OR e.emp_id LIKE ?
-        OR e.employee_number LIKE ?
-        OR LOWER(COALESCE(e.username, '')) LIKE ?
+        LOWER(COALESCE(e.email_corp, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.full_name, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.emp_id, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.employee_number, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.username, '')) LIKE ? ESCAPE '\\\\'
         OR EXISTS (
           SELECT 1 FROM identity_links ilx
            WHERE ilx.emp_id = e.emp_id
              AND ilx.status != 'DELETED'
-             AND LOWER(COALESCE(ilx.external_id, '')) LIKE ?
+             AND LOWER(COALESCE(ilx.external_id, '')) LIKE ? ESCAPE '\\\\'
+        )
+      )`);
+      const like = `%${escapeLike(parsed.text.toLowerCase())}%`;
+      const domainSuffix = `%@${escapeLike(parsed.domain)}`;
+      params.push(domainSuffix, like, like, like, like, domainSuffix);
+    } else if (parsed.mode === 'email') {
+      // Exact address, local-part variants (vaneet.goyal → vaneet.goyal2@…), and general fields.
+      where.push(`(
+        LOWER(COALESCE(e.email_corp, '')) = ?
+        OR LOWER(COALESCE(e.email_corp, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.email_corp, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.full_name, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.first_name, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.last_name, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.emp_id, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.employee_number, '')) LIKE ? ESCAPE '\\\\'
+        OR LOWER(COALESCE(e.username, '')) LIKE ? ESCAPE '\\\\'
+        OR EXISTS (
+          SELECT 1 FROM identity_links ilx
+           WHERE ilx.emp_id = e.emp_id
+             AND ilx.status != 'DELETED'
+             AND LOWER(COALESCE(ilx.external_id, '')) LIKE ? ESCAPE '\\\\'
         )
       )`);
       const exact = `${parsed.localPart}@${parsed.domain}`;
-      const localAtDomain = `${parsed.localPart}%@${parsed.domain}`;
-      const contains = `%${parsed.text.toLowerCase()}%`;
-      const localLike = `%${parsed.localPart}%`;
+      const localAtDomain = `${escapeLike(parsed.localPart)}%@${escapeLike(parsed.domain)}`;
+      const contains = `%${escapeLike(parsed.text.toLowerCase())}%`;
+      const localLike = `%${escapeLike(parsed.localPart)}%`;
       params.push(
         exact,
         localAtDomain,
@@ -241,10 +260,10 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
       if (tokens.length > 1) {
         // "Vaneet Goyal" → every token must match name/email/id (AND), so noise drops.
         for (const token of tokens) {
-          pushGeneralDirectorySearch(where, params, `%${token}%`);
+          pushGeneralDirectorySearch(where, params, `%${escapeLike(token)}%`);
         }
       } else {
-        pushGeneralDirectorySearch(where, params, `%${parsed.text.toLowerCase()}%`);
+        pushGeneralDirectorySearch(where, params, `%${escapeLike(parsed.text.toLowerCase())}%`);
       }
     }
   }
@@ -279,7 +298,13 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     params.push(...PORTAL_ACCESSIBLE_STATES);
   }
   if (source === 'LOCAL') {
-    where.push('la.id IS NOT NULL');
+    // Match stats.localOnly: local account and no ACTIVE external directory link.
+    where.push(`la.id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM identity_links ilx
+       WHERE ilx.emp_id = e.emp_id
+         AND ilx.\`system\` IN ('AD', 'GOOGLE')
+         AND ilx.status = 'ACTIVE'
+    )`);
   } else if (source) {
     // Must have an ACTIVE link for that system
     where.push(`EXISTS (SELECT 1 FROM identity_links il WHERE il.emp_id = e.emp_id AND il.\`system\` = ? AND il.status = 'ACTIVE')`);
@@ -1621,8 +1646,11 @@ router.post('/:empId/resync-directory', asyncHandler(async (req: Request, res: R
   const result = await resyncEmployeeFromDirectories(empId!, req.user!.empId, { allowRemoval });
 
   if (!result.changed && !result.removed) {
-    res.status(409).json({
-      error: result.messages.join(' · ') || 'Directory re-sync made no changes',
+    // Probe completed with no row writes (e.g. already clean) — not a client error.
+    res.json({
+      success: true,
+      noOp: true,
+      message: result.messages.join(' · ') || 'Directory re-sync made no changes',
       ...result,
     });
     return;

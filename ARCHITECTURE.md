@@ -1138,7 +1138,29 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### `f6a2421` — 2026-09-30 — Universal Directory search: stop stale results, smarter email match
+### (pending) — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
+
+**Why** — After dual-directory resync + search fixes, QC still found: (1) Sync from directory left AD/Google source badges ACTIVE when the probe said “no account”; (2) Google resync treated unknown `suspended` as active; (3) probe-complete no-ops returned HTTP 409 (red error in UI); (4) “Local only” filter included hybrid AD+local users; (5) ILG states like `SUSPENDED_AUTO` rendered as raw neutral badges.
+
+**What changed:**
+
+- **`directory-resync.ts`** — on per-source `NOT_FOUND`, mark that system’s identity link `DELETED`; if the suspending directory is gone and another source is still enabled, restore portal access.
+- **`google-sync.ts` / `ad-sync.ts`** — unknown Google `suspended` skips lifecycle; Google connector accepts `CONFIGURED`; AD disable sets `sync_status`.
+- **`admin-users.ts`** — resync no-op returns 200; Local filter matches stats; LIKE wildcard escape; safer domain classification; domain search also matches identity external ids.
+- **`views-stubs.js`** — ILG state badges; false-Local sources column; pagination reclamps; “Already up to date” for resync no-ops.
+
+### (pending) — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
+
+**Why** — After dual-directory resync + search fixes, QC still found: (1) Sync from directory left AD/Google source badges ACTIVE when the probe said “no account”; (2) Google resync treated unknown `suspended` as active; (3) probe-complete no-ops returned HTTP 409 (red error in UI); (4) “Local only” filter included hybrid AD+local users; (5) ILG states like `SUSPENDED_AUTO` rendered as raw neutral badges.
+
+**What changed:**
+
+- **`directory-resync.ts`** — on per-source `NOT_FOUND`, mark that system’s identity link `DELETED`; if the suspending directory is gone and another source is still enabled, restore portal access.
+- **`google-sync.ts` / `ad-sync.ts`** — unknown Google `suspended` skips lifecycle; Google connector accepts `CONFIGURED`; AD disable sets `sync_status`.
+- **`admin-users.ts`** — resync no-op returns 200; Local filter matches stats; LIKE wildcard escape; safer domain classification; domain search also matches identity external ids.
+- **`views-stubs.js`** — ILG state badges; false-Local sources column; pagination reclamps; “Already up to date” for resync no-ops.
+
+### `be076b7` — 2026-09-30 — Universal Directory search: stop stale results, smarter email match
 
 **Why** — Typing an email (e.g. `vaneet.goyal@lenskart.com`) left the search box filled while the table still showed ~32k unfiltered users. The unfiltered list request is slow; a later empty/partial response overwrote the filtered one. Closing the profile editor also called `loadUsers()` with no query. Dotted names like `vaneet.goyal` were misclassified as email-domain filters.
 

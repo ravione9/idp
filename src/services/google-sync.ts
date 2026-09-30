@@ -595,8 +595,15 @@ export async function resyncGoogleUserByEmpId(empId: string): Promise<GoogleResy
   const conn = await queryOne<{ config_json: string | Record<string, unknown>; direction: string }>(
     `SELECT config_json, direction FROM connectors
       WHERE connector_type IN ('GOOGLE', 'GOOGLE_WORKSPACE')
-        AND status IN ('CONNECTED', 'ACTIVE')
-      ORDER BY updated_at DESC LIMIT 1`,
+        AND status IN ('CONNECTED', 'ACTIVE', 'CONFIGURED')
+      ORDER BY
+        CASE status
+          WHEN 'ACTIVE' THEN 0
+          WHEN 'CONNECTED' THEN 1
+          ELSE 2
+        END,
+        updated_at DESC
+      LIMIT 1`,
     [],
   );
   if (!conn) {
@@ -693,11 +700,11 @@ export async function resyncGoogleUserByEmpId(empId: string): Promise<GoogleResy
 
     const attrs = await extractGoogleAttrs(gUser);
     await applyAttrsToEmployee(empId, attrs);
-    await upsertGoogleIdentityLink(empId, googleId, suspended ? 'DISABLED' : 'ACTIVE');
 
-    // Mirror full inbound sync: suspended Workspace accounts must revoke portal access.
-    // Attribute/link updates alone left the employee ACTIVE (admin "Sync from directory" bug).
-    if (suspended) {
+    // Match full inbound sync: only trust an explicit boolean for lifecycle.
+    const suspendedFlag = gUser.suspended;
+    if (suspendedFlag === true) {
+      await upsertGoogleIdentityLink(empId, googleId, 'DISABLED');
       await execute(
         `UPDATE employees SET sync_status = 'DISABLED', updated_at = UTC_TIMESTAMP() WHERE emp_id = ?`,
         [empId],
@@ -707,16 +714,32 @@ export async function resyncGoogleUserByEmpId(empId: string): Promise<GoogleResy
         email: primaryEmail || employee.email_corp,
         googleId,
       });
-    } else {
+    } else if (suspendedFlag === false) {
+      await upsertGoogleIdentityLink(empId, googleId, 'ACTIVE');
       await applyDirectorySourceEnabled(empId, 'GOOGLE', {
         detail: 'Google Workspace account is active',
         email: primaryEmail || employee.email_corp,
         googleId,
       });
+    } else {
+      // Unknown suspended status — refresh attrs only; keep existing link status.
+      const existingStatus = await queryOne<{ status: string }>(
+        `SELECT status FROM identity_links
+          WHERE emp_id = ? AND \`system\` = 'GOOGLE' AND status != 'DELETED'
+          ORDER BY last_synced_at DESC LIMIT 1`,
+        [empId],
+      );
+      await upsertGoogleIdentityLink(empId, googleId, existingStatus?.status === 'DISABLED' ? 'DISABLED' : 'ACTIVE');
     }
 
     logger.info(
-      { empId, googleId, from: employee.email_corp, to: primaryEmail || employee.email_corp, suspended },
+      {
+        empId,
+        googleId,
+        from: employee.email_corp,
+        to: primaryEmail || employee.email_corp,
+        suspended: suspendedFlag,
+      },
       'Google sync: single user re-synced on admin request',
     );
     return {
@@ -724,7 +747,7 @@ export async function resyncGoogleUserByEmpId(empId: string): Promise<GoogleResy
       changed: true,
       googleId,
       email: primaryEmail || employee.email_corp,
-      suspended,
+      suspended: suspendedFlag === true,
     };
   } catch (err) {
     logger.warn({ empId, err }, 'Google single-user resync failed');
