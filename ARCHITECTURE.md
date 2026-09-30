@@ -1138,7 +1138,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-09-30 — Universal Directory search: stop stale results, smarter email match
+### `f6a2421` — 2026-09-30 — Universal Directory search: stop stale results, smarter email match
 
 **Why** — Typing an email (e.g. `vaneet.goyal@lenskart.com`) left the search box filled while the table still showed ~32k unfiltered users. The unfiltered list request is slow; a later empty/partial response overwrote the filtered one. Closing the profile editor also called `loadUsers()` with no query. Dotted names like `vaneet.goyal` were misclassified as email-domain filters.
 
