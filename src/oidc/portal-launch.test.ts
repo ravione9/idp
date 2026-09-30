@@ -1,5 +1,6 @@
 import {
   inferGrafanaStyleLaunchUrl,
+  inferOmniauthStyleLaunchUrl,
   isLikelySpOAuthLaunchUrl,
   pickOidcSpLaunchUrl,
   storedLaunchMatchesRedirects,
@@ -54,5 +55,22 @@ describe('portal-launch', () => {
     const stored = 'http://pmm.lenskart.internal/graph/login/generic_oauth';
     const redirects = ['http://pmm.lenskart.internal/graph'];
     expect(storedLaunchMatchesRedirects(stored, redirects)).toBe(true);
+  });
+
+  it('derives the GitLab omniauth entrypoint from its callback redirect', () => {
+    expect(
+      inferOmniauthStyleLaunchUrl('https://gitlab-green.lenskart.com/users/auth/openid_connect/callback'),
+    ).toBe('https://gitlab-green.lenskart.com/users/auth/openid_connect');
+  });
+
+  it('treats the GitLab omniauth entrypoint as a launch URL', () => {
+    expect(isLikelySpOAuthLaunchUrl('https://gitlab-green.lenskart.com/users/auth/openid_connect')).toBe(true);
+    expect(isLikelySpOAuthLaunchUrl('https://gitlab-green.lenskart.com/users/auth/openid_connect/callback')).toBe(false);
+  });
+
+  it('picks a launch URL for a GitLab client that only registers the callback', () => {
+    expect(
+      pickOidcSpLaunchUrl(['https://gitlab-green.lenskart.com/users/auth/openid_connect/callback']),
+    ).toBe('https://gitlab-green.lenskart.com/users/auth/openid_connect');
   });
 });
