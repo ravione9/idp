@@ -568,6 +568,156 @@ function isGoogleNotFound(err: unknown): boolean {
   return e?.code === 404 || e?.response?.status === 404;
 }
 
+export interface GoogleResyncResult {
+  outcome: 'UPDATED' | 'NOT_FOUND' | 'NO_CONNECTOR' | 'CONFLICT' | 'ERROR';
+  changed: boolean;
+  googleId: string | null;
+  email: string | null;
+  suspended?: boolean;
+  reason?: string;
+}
+
+/**
+ * Re-read one employee from Google Workspace on demand.
+ *
+ * Looks the account up by its stored Google id first, then by corporate email,
+ * so a mailbox rename does not make the user look deleted.
+ */
+export async function resyncGoogleUserByEmpId(empId: string): Promise<GoogleResyncResult> {
+  const employee = await queryOne<{ emp_id: string; email_corp: string | null }>(
+    `SELECT emp_id, email_corp FROM employees WHERE emp_id = ?`,
+    [empId],
+  );
+  if (!employee) {
+    return { outcome: 'ERROR', changed: false, googleId: null, email: null, reason: 'Employee not found' };
+  }
+
+  const conn = await queryOne<{ config_json: string | Record<string, unknown>; direction: string }>(
+    `SELECT config_json, direction FROM connectors
+      WHERE connector_type IN ('GOOGLE', 'GOOGLE_WORKSPACE')
+        AND status IN ('CONNECTED', 'ACTIVE')
+      ORDER BY updated_at DESC LIMIT 1`,
+    [],
+  );
+  if (!conn) {
+    return {
+      outcome: 'NO_CONNECTOR',
+      changed: false,
+      googleId: null,
+      email: null,
+      reason: 'No active Google Workspace connector configured',
+    };
+  }
+
+  const cfg: Record<string, unknown> =
+    typeof conn.config_json === 'string'
+      ? JSON.parse(conn.config_json || '{}') as Record<string, unknown>
+      : (conn.config_json ?? {});
+
+  const link = await queryOne<{ external_id: string }>(
+    `SELECT external_id FROM identity_links
+      WHERE emp_id = ? AND \`system\` = 'GOOGLE' AND status != 'DELETED'
+      ORDER BY last_synced_at DESC LIMIT 1`,
+    [empId],
+  );
+
+  const userKeys = [link?.external_id, employee.email_corp?.trim().toLowerCase()]
+    .filter((k): k is string => !!k);
+  if (!userKeys.length) {
+    return {
+      outcome: 'NOT_FOUND',
+      changed: false,
+      googleId: null,
+      email: null,
+      reason: 'No Google id or corporate email to look up',
+    };
+  }
+
+  try {
+    const auth = buildGoogleJwtAuth(cfg, normalizeConnectorDirection(conn.direction));
+    const directory = google.admin({ version: 'directory_v1', auth });
+
+    let gUser: admin_directory_v1.Schema$User | null = null;
+    let lastErr: unknown = null;
+    for (const userKey of userKeys) {
+      try {
+        const res = await directory.users.get({ userKey });
+        gUser = res.data;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (!isGoogleNotFound(err)) throw err;
+      }
+    }
+
+    if (!gUser) {
+      logger.info({ empId, userKeys }, 'Google resync: no Workspace user for this employee');
+      return {
+        outcome: 'NOT_FOUND',
+        changed: false,
+        googleId: null,
+        email: null,
+        reason: isGoogleNotFound(lastErr)
+          ? 'No matching Google Workspace account found by Google id or current email'
+          : 'Google Workspace lookup returned no user',
+      };
+    }
+
+    const googleId = gUser.id ?? userKeys[0]!;
+    const primaryEmail = (gUser.primaryEmail ?? '').trim().toLowerCase();
+    const suspended = gUser.suspended === true;
+
+    // email_corp is unique — report the clash instead of failing on a duplicate key.
+    if (primaryEmail) {
+      const owner = await queryOne<{ emp_id: string }>(
+        `SELECT emp_id FROM employees WHERE LOWER(TRIM(email_corp)) = ? AND emp_id != ?`,
+        [primaryEmail, empId],
+      );
+      if (owner) {
+        return {
+          outcome: 'CONFLICT',
+          changed: false,
+          googleId,
+          email: primaryEmail,
+          suspended,
+          reason: `Google email ${primaryEmail} already belongs to ${owner.emp_id} — merge those records first`,
+        };
+      }
+      if (primaryEmail !== (employee.email_corp ?? '').trim().toLowerCase()) {
+        await execute(
+          `UPDATE employees SET email_corp = ?, updated_at = UTC_TIMESTAMP() WHERE emp_id = ?`,
+          [primaryEmail, empId],
+        );
+      }
+    }
+
+    const attrs = await extractGoogleAttrs(gUser);
+    await applyAttrsToEmployee(empId, attrs);
+    await upsertGoogleIdentityLink(empId, googleId, suspended ? 'DISABLED' : 'ACTIVE');
+
+    logger.info(
+      { empId, googleId, from: employee.email_corp, to: primaryEmail || employee.email_corp, suspended },
+      'Google sync: single user re-synced on admin request',
+    );
+    return {
+      outcome: 'UPDATED',
+      changed: true,
+      googleId,
+      email: primaryEmail || employee.email_corp,
+      suspended,
+    };
+  } catch (err) {
+    logger.warn({ empId, err }, 'Google single-user resync failed');
+    return {
+      outcome: 'ERROR',
+      changed: false,
+      googleId: null,
+      email: null,
+      reason: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 /** Link a Google Workspace user by corporate email when missing (e.g. before password writeback). */
 export async function backfillGoogleIdentityLinkIfMissing(
   empId: string,

@@ -6664,7 +6664,7 @@ function initUsersTab(panel, me = null) {
           <div class="pp-actions">
             <div class="pp-lifecycle" id="pp-lifecycle"></div>
             <button type="button" class="btn btn-secondary btn-sm" id="pp-resync"
-              title="Re-read this user from Active Directory (name, email, department, title)">⟳ Sync from AD</button>
+              title="Re-read this user from Active Directory and Google Workspace. If no directory still has the account, the user is removed from the portal.">⟳ Sync from directory</button>
             <button type="button" class="btn btn-secondary btn-sm" id="pp-close-x" title="Close (Esc)">Close</button>
           </div>
         </div>
@@ -6717,20 +6717,29 @@ function initUsersTab(panel, me = null) {
     overlay.querySelector('#pp-resync').addEventListener('click', async () => {
       const btn = overlay.querySelector('#pp-resync');
       const msg = overlay.querySelector('#pp-resync-msg');
+      if (!confirm('Re-read this user from Active Directory and Google Workspace?\n\nThe profile is updated from whichever directory still has the account. If no directory has it, the user is removed from the portal (access revoked, hidden from the directory).')) return;
       btn.disabled = true;
       btn.textContent = 'Syncing…';
       msg.innerHTML = '';
       try {
         const r = await api.resyncUserDirectory(empId);
         const moved = r.previousEmail && r.email && r.previousEmail !== r.email;
-        msg.innerHTML = `<div class="pp-alert success" style="margin:0.75rem 1.25rem 0">✓ Synced from AD${
-          r.sam ? ` (${esc(r.sam)})` : ''}${moved ? ` — email now <strong>${esc(r.email)}</strong>` : ''}</div>`;
+        const detail = (r.messages || []).map((m) => esc(m)).join(' · ');
+        msg.innerHTML = r.removed
+          ? `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">
+              Removed from the portal — ${esc(r.removedReason || 'not found in any directory')}.
+              ${detail ? `<div style="font-size:0.8rem;margin-top:0.25rem">${detail}</div>` : ''}
+            </div>`
+          : `<div class="pp-alert success" style="margin:0.75rem 1.25rem 0">✓ Synced${
+            moved ? ` — email now <strong>${esc(r.email)}</strong>` : ''}
+              ${detail ? `<div style="font-size:0.8rem;margin-top:0.25rem">${detail}</div>` : ''}
+            </div>`;
         await reloadProfile(true);
       } catch (e) {
         msg.innerHTML = `<div class="pp-alert error" style="margin:0.75rem 1.25rem 0">⚠ ${esc(e.message)}</div>`;
       }
       btn.disabled = false;
-      btn.textContent = '⟳ Sync from AD';
+      btn.textContent = '⟳ Sync from directory';
     });
 
     // State
