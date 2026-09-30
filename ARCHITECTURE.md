@@ -1138,7 +1138,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
+### `d90e104` — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
 
 **Why** — After dual-directory resync + search fixes, QC still found: (1) Sync from directory left AD/Google source badges ACTIVE when the probe said “no account”; (2) Google resync treated unknown `suspended` as active; (3) probe-complete no-ops returned HTTP 409 (red error in UI); (4) “Local only” filter included hybrid AD+local users; (5) ILG states like `SUSPENDED_AUTO` rendered as raw neutral badges.
 
@@ -1149,7 +1149,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 - **`admin-users.ts`** — resync no-op returns 200; Local filter matches stats; LIKE wildcard escape; safer domain classification; domain search also matches identity external ids.
 - **`views-stubs.js`** — ILG state badges; false-Local sources column; pagination reclamps; “Already up to date” for resync no-ops.
 
-### (pending) — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
+### `d90e104` — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
 
 **Why** — After dual-directory resync + search fixes, QC still found: (1) Sync from directory left AD/Google source badges ACTIVE when the probe said “no account”; (2) Google resync treated unknown `suspended` as active; (3) probe-complete no-ops returned HTTP 409 (red error in UI); (4) “Local only” filter included hybrid AD+local users; (5) ILG states like `SUSPENDED_AUTO` rendered as raw neutral badges.
 
