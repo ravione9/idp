@@ -853,7 +853,7 @@ export async function viewRequestAccess(content) {
   const wrap = el(`
     <div class="enduser-page enduser-request">
       <div class="page-header page-header--compact">
-        <div><h1>Request Access</h1><p class="subtitle">Request SSO only for apps you do not already have — assigned apps open from All Applications with no request needed</p></div>
+        <div><h1>Request Access</h1><p class="subtitle">Request a business role, a curated entitlement, or SSO for an app you do not already have. Application SSO needs a JIT workflow; roles and entitlements do not.</p></div>
       </div>
 
       <!-- search + filter bar -->
@@ -1015,9 +1015,9 @@ export async function viewRequestAccess(content) {
   // Load catalog — JIT apps the user may request (+ entitlements/roles, excluding held items)
   try {
     const [appsR, entsR, rolesR, myAccessR] = await Promise.all([
-      api.igaRequestableApps({ explain: true }).catch(() => ({ data: [], hidden: [] })),
-      api.igaEntitlements({ requestable: 1 }).catch(() => ({ data: [] })),
-      api.listRequestableRoles().catch(() => ({ data: [] })),
+      api.igaRequestableApps({ explain: true }).catch((err) => ({ data: [], hidden: [], _error: err?.message || 'Could not load applications' })),
+      api.igaEntitlements({ requestable: 1, limit: 200 }).catch((err) => ({ data: [], _error: err?.message || 'Could not load entitlements' })),
+      api.listRequestableRoles().catch((err) => ({ data: [], _error: err?.message || 'Could not load roles' })),
       api.igaMyAccess().catch(() => ({ data: [] })),
     ]);
     const myAccess = myAccessR.data || [];
@@ -1027,7 +1027,8 @@ export async function viewRequestAccess(content) {
     const apps = appsR.data || [];
     const hiddenApps = appsR.hidden || [];
     const ents = (entsR.data || []).filter(e => !assignedEntitlementIds.has(String(e.id)));
-    const roles = (rolesR.data || []).filter(r => r.active);
+    const roles = (rolesR.data || []).filter((r) => r.active === undefined || r.active === null || Number(r.active) === 1 || r.active === true);
+    const catalogErrors = [appsR._error, entsR._error, rolesR._error].filter(Boolean);
     allItems = [
       ...apps.map(a => ({ ...a, _type: 'APP' })),
       ...ents.map(e => ({ ...e, _type: 'ENTITLEMENT' })),
@@ -1086,18 +1087,23 @@ export async function viewRequestAccess(content) {
     const otherHidden = hiddenApps.filter(h => h.reasonCode !== 'PENDING' && h.reasonCode !== 'ASSIGNED');
 
     if (!allItems.length) {
+      const loadErr = catalogErrors.length
+        ? `<div class="alert alert-error" style="max-width:40rem;margin:0.75rem auto">${catalogErrors.map((m) => esc(m)).join('<br>')}</div>`
+        : '';
       wrap.querySelector('#ra-catalog').innerHTML = `
         <div class="ra-status-hero">
           <div class="ra-status-hero-icon">◎</div>
           <h2>Nothing new to request</h2>
-          <p>Assigned apps launch from <strong>All Applications</strong>. Pending requests wait for approval — when the approval window expires, the app shows here again so you can re-request.</p>
+          <p>Business roles and curated entitlements are listed here without a JIT app. Application SSO appears only after an admin enables Request Access on that app. Assigned apps launch from <strong>All Applications</strong>.</p>
         </div>
+        ${loadErr}
         ${statusSection('Awaiting approval', pending)}
         ${statusSection('Already on All Applications', assigned)}
         ${statusSection('Not available to request', otherHidden)}
-        ${!hiddenApps.length ? `<p class="muted" style="max-width:36rem;margin:0.5rem auto;font-size:0.9rem;text-align:center">
-          No JIT workflow is configured yet. Admins: Application Access Policy → <strong>JIT / Request Workflow</strong>
-          → enable <strong>Show in Request Access</strong>.
+        ${!apps.length && !catalogErrors.length ? `<p class="muted" style="max-width:40rem;margin:0.5rem auto;font-size:0.9rem;text-align:center">
+          No application is in Request Access yet. That only blocks <strong>app SSO</strong> requests.
+          Roles and entitlements still show when a business role is active, or an entitlement is marked requestable.
+          For app SSO: Application Access Policy → <strong>JIT / Request Workflow</strong> → <strong>Show in Request Access</strong>.
         </p>` : ''}`;
     } else {
       renderCatalog();
