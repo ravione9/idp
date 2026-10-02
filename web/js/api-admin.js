@@ -400,6 +400,22 @@ Object.assign(api, {
     f(`/api/admin/users/${encodeURIComponent(empId)}/resync-directory`, { method: 'POST' }),
   updateUserProfile:   (empId, data) => f(`/api/admin/users/${encodeURIComponent(empId)}/profile`, { method: 'PUT', body: JSON.stringify(data) }),
   createLocalUser:     (data) => f('/api/admin/users/local', { method: 'POST', body: JSON.stringify(data) }),
+  exportUsersUrl: (opts: {
+    q?: string; state?: string; source?: string; includeInactive?: boolean;
+    department?: string; manager?: string; location?: string; employeeType?: string;
+  } = {}) => {
+    const p = new URLSearchParams();
+    if (opts.q) p.set('q', opts.q);
+    if (opts.state) p.set('state', opts.state);
+    if (opts.source) p.set('source', opts.source);
+    if (opts.includeInactive) p.set('includeInactive', '1');
+    if (opts.department) p.set('department', opts.department);
+    if (opts.manager) p.set('manager', opts.manager);
+    if (opts.location) p.set('location', opts.location);
+    if (opts.employeeType) p.set('employeeType', opts.employeeType);
+    const qs = p.toString();
+    return `/api/admin/users/export${qs ? `?${qs}` : ''}`;
+  },
   exportUsers:         (source = '', state = '') =>
     f(`/api/admin/users/export?source=${encodeURIComponent(source)}&state=${encodeURIComponent(state)}`),
   bulkUserAction:      (data) => f('/api/admin/users/bulk-action', { method: 'POST', body: JSON.stringify(data) }),
