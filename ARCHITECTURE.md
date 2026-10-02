@@ -1139,7 +1139,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-10-02 — Directory Sync: Enable users by email
+### `ba91ac0` — 2026-10-02 — Directory Sync: Enable users by email
 
 **Why** — Admins need to bulk-reactivate already-present users (suspended / departed / removed) from a list of corporate emails without creating new accounts.
 
