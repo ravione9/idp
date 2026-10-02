@@ -1138,7 +1138,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-10-02 — Fix admin portal crash: TypeScript syntax in api-admin.js
+### `c18e0bb` — 2026-10-02 — Fix admin portal crash: TypeScript syntax in api-admin.js
 
 **Why** — After the Export all users change, Directory Sync / Admin failed to load with a module parse error. `web/js/api-admin.js` is plain browser ES modules, but `exportUsersUrl` was typed with TypeScript (`opts: { … }`), so the browser rejected the file and the SPA showed “portal could not start”.
 
