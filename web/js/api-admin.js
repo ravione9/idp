@@ -400,10 +400,8 @@ Object.assign(api, {
     f(`/api/admin/users/${encodeURIComponent(empId)}/resync-directory`, { method: 'POST' }),
   updateUserProfile:   (empId, data) => f(`/api/admin/users/${encodeURIComponent(empId)}/profile`, { method: 'PUT', body: JSON.stringify(data) }),
   createLocalUser:     (data) => f('/api/admin/users/local', { method: 'POST', body: JSON.stringify(data) }),
-  exportUsersUrl: (opts: {
-    q?: string; state?: string; source?: string; includeInactive?: boolean;
-    department?: string; manager?: string; location?: string; employeeType?: string;
-  } = {}) => {
+  /** Build filtered CSV export URL for Directory Sync → Users. */
+  exportUsersUrl: (opts = {}) => {
     const p = new URLSearchParams();
     if (opts.q) p.set('q', opts.q);
     if (opts.state) p.set('state', opts.state);

@@ -1138,6 +1138,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-10-02 — Fix admin portal crash: TypeScript syntax in api-admin.js
+
+**Why** — After the Export all users change, Directory Sync / Admin failed to load with a module parse error. `web/js/api-admin.js` is plain browser ES modules, but `exportUsersUrl` was typed with TypeScript (`opts: { … }`), so the browser rejected the file and the SPA showed “portal could not start”.
+
+**What changed:** **`web/js/api-admin.js`** — remove TypeScript type annotations from `exportUsersUrl`.
+
 ### `51cf893` — 2026-10-02 — Dockerfile: bump Alpine python3 pin to 3.12.15-r0
 
 **Why** — Alpine 3.22 moved `python3` to `3.12.15-r0`; pinned `3.12.14-r0` caused `apk add` to fail in CI (`breaks: world[python3=3.12.14-r0]`).
