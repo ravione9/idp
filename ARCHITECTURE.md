@@ -1138,6 +1138,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### `51cf893` — 2026-10-02 — Dockerfile: bump Alpine python3 pin to 3.12.15-r0
+
+**Why** — Alpine 3.22 moved `python3` to `3.12.15-r0`; pinned `3.12.14-r0` caused `apk add` to fail in CI (`breaks: world[python3=3.12.14-r0]`).
+
+**What changed:** **`Dockerfile`** builder stage — `python3=3.12.15-r0`.
+
 ### `b104617` — 2026-10-02 — Universal Directory: Export all users with state
 
 **Why** — Directory Sync → Users had no way to download the full filtered directory. Admins needed a CSV of all matching users that includes lifecycle **state** (ACTIVE / SUSPENDED_AUTO / …).
