@@ -181,21 +181,17 @@ function pushGeneralDirectorySearch(
   params.push(like, like, like, like, like, like, like, like);
 }
 
-// ---------------------------------------------------------------------------
-// GET /  — paginated employee list with linked identity sources
-// ---------------------------------------------------------------------------
-router.get('/', async (req: Request, res: Response): Promise<void> => {
-  const limit  = Math.min(parseInt((req.query['limit']  as string) ?? '100', 10), 1000);
-  const offset = parseInt((req.query['offset'] as string) ?? '0', 10);
-  const search = (req.query['q']      as string)?.trim() ?? '';
-  const state  = (req.query['state']  as string)?.trim() ?? '';
-  const source = (req.query['source'] as string)?.trim() ?? '';   // e.g. 'AD', 'GOOGLE', 'LOCAL'
-  const department = (req.query['department'] as string)?.trim() ?? '';
-  const manager = (req.query['manager'] as string)?.trim() ?? '';
-  const location = (req.query['location'] as string)?.trim() ?? '';
-  const empType = (req.query['employeeType'] as string)?.trim() ?? '';
-  const employeeId = (req.query['employeeId'] as string)?.trim() ?? '';
-  const includeInactive = req.query['includeInactive'] === '1';
+/** Build WHERE clauses shared by the Users list and CSV export. */
+function buildDirectoryUserFilters(query: Request['query']): { where: string[]; params: unknown[] } {
+  const search = (query['q'] as string)?.trim() ?? '';
+  const state = (query['state'] as string)?.trim() ?? '';
+  const source = (query['source'] as string)?.trim() ?? '';
+  const department = (query['department'] as string)?.trim() ?? '';
+  const manager = (query['manager'] as string)?.trim() ?? '';
+  const location = (query['location'] as string)?.trim() ?? '';
+  const empType = (query['employeeType'] as string)?.trim() ?? '';
+  const employeeId = (query['employeeId'] as string)?.trim() ?? '';
+  const includeInactive = query['includeInactive'] === '1';
 
   const where: string[] = [];
   const params: unknown[] = [];
@@ -203,7 +199,6 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
   if (search) {
     const parsed = parseDirectorySearchQuery(search);
     if (parsed.mode === 'domain') {
-      // Prefer mailbox-suffix match; also match directory external ids ending in @domain.
       where.push(`(
         LOWER(COALESCE(e.email_corp, '')) LIKE ? ESCAPE '\\\\'
         OR LOWER(COALESCE(e.full_name, '')) LIKE ? ESCAPE '\\\\'
@@ -221,7 +216,6 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
       const domainSuffix = `%@${escapeLike(parsed.domain)}`;
       params.push(domainSuffix, like, like, like, like, domainSuffix);
     } else if (parsed.mode === 'email') {
-      // Exact address, local-part variants (vaneet.goyal → vaneet.goyal2@…), and general fields.
       where.push(`(
         LOWER(COALESCE(e.email_corp, '')) = ?
         OR LOWER(COALESCE(e.email_corp, '')) LIKE ? ESCAPE '\\\\'
@@ -258,7 +252,6 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     } else {
       const tokens = parsed.text.toLowerCase().split(/\s+/).filter((t) => t.length > 0);
       if (tokens.length > 1) {
-        // "Vaneet Goyal" → every token must match name/email/id (AND), so noise drops.
         for (const token of tokens) {
           pushGeneralDirectorySearch(where, params, `%${escapeLike(token)}%`);
         }
@@ -298,7 +291,6 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     params.push(...PORTAL_ACCESSIBLE_STATES);
   }
   if (source === 'LOCAL') {
-    // Match stats.localOnly: local account and no ACTIVE external directory link.
     where.push(`la.id IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM identity_links ilx
        WHERE ilx.emp_id = e.emp_id
@@ -306,11 +298,20 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
          AND ilx.status = 'ACTIVE'
     )`);
   } else if (source) {
-    // Must have an ACTIVE link for that system
     where.push(`EXISTS (SELECT 1 FROM identity_links il WHERE il.emp_id = e.emp_id AND il.\`system\` = ? AND il.status = 'ACTIVE')`);
     params.push(source);
   }
 
+  return { where, params };
+}
+
+// ---------------------------------------------------------------------------
+// GET /  — paginated employee list with linked identity sources
+// ---------------------------------------------------------------------------
+router.get('/', async (req: Request, res: Response): Promise<void> => {
+  const limit  = Math.min(parseInt((req.query['limit']  as string) ?? '100', 10), 1000);
+  const offset = parseInt((req.query['offset'] as string) ?? '0', 10);
+  const { where, params } = buildDirectoryUserFilters(req.query);
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
   const rows = await query<Record<string, unknown>>(
@@ -412,44 +413,46 @@ function coerceIdentitySources(raw: unknown): string {
 // GET /export  — CSV export of directory users (must be before /:empId)
 // ---------------------------------------------------------------------------
 router.get('/export', asyncHandler(async (req: Request, res: Response) => {
-  const source = (req.query['source'] as string)?.trim() ?? '';
-  const state = (req.query['state'] as string)?.trim() ?? '';
-  const where: string[] = [];
-  const params: unknown[] = [];
-  if (state) { where.push('e.ilg_state = ?'); params.push(state); }
-  if (source === 'LOCAL') where.push('la.id IS NOT NULL');
-  else if (source) {
-    where.push(`EXISTS (SELECT 1 FROM identity_links il WHERE il.emp_id = e.emp_id AND il.\`system\` = ? AND il.status = 'ACTIVE')`);
-    params.push(source);
-  }
+  const { where, params } = buildDirectoryUserFilters(req.query);
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const limit = Math.min(parseInt((req.query['limit'] as string) ?? '100000', 10), 100000);
+
   const rows = await query<Record<string, unknown>>(
     `SELECT e.emp_id, e.employee_number, e.first_name, e.last_name, e.full_name, e.username,
             e.email_corp, e.dept_id, e.role, e.ilg_state, e.manager_emp_id, e.mobile,
-            e.location, e.cost_center, e.employment_type, e.hire_date, e.sync_status, e.attrs_synced_at
+            e.location, e.cost_center, e.employment_type, e.hire_date, e.sync_status, e.attrs_synced_at,
+            CAST(COALESCE(
+              GROUP_CONCAT(DISTINCT il.\`system\` ORDER BY il.\`system\` SEPARATOR ','), ''
+            ) AS CHAR CHARACTER SET utf8mb4) AS identity_sources
        FROM employees e
        LEFT JOIN local_accounts la ON la.emp_id = e.emp_id AND la.active = 1
+       LEFT JOIN identity_links il ON il.emp_id = e.emp_id AND il.status = 'ACTIVE'
        ${whereSql}
+       GROUP BY e.emp_id, e.employee_number, e.first_name, e.last_name, e.full_name, e.username,
+                e.email_corp, e.dept_id, e.role, e.ilg_state, e.manager_emp_id, e.mobile,
+                e.location, e.cost_center, e.employment_type, e.hire_date, e.sync_status, e.attrs_synced_at
        ORDER BY e.full_name ASC
-       LIMIT 10000`,
-    params,
+       LIMIT ?`,
+    [...params, limit],
   );
+
   const headers = [
     'emp_id', 'employee_number', 'first_name', 'last_name', 'full_name', 'username',
-    'email', 'department', 'designation', 'status', 'manager', 'mobile', 'location',
+    'email', 'department', 'designation', 'state', 'sources', 'manager', 'mobile', 'location',
     'cost_center', 'employee_type', 'joining_date', 'sync_status', 'last_sync',
   ];
   const lines = [headers.join(',')];
   for (const r of rows) {
     lines.push([
       r['emp_id'], r['employee_number'], r['first_name'], r['last_name'], r['full_name'], r['username'],
-      r['email_corp'], r['dept_id'], r['role'], r['ilg_state'], r['manager_emp_id'], r['mobile'],
+      r['email_corp'], r['dept_id'], r['role'], r['ilg_state'], coerceIdentitySources(r['identity_sources']),
+      r['manager_emp_id'], r['mobile'],
       r['location'], r['cost_center'], r['employment_type'], r['hire_date'], r['sync_status'], r['attrs_synced_at'],
     ].map((v) => JSON.stringify(v ?? '')).join(','));
   }
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="directory-users.csv"');
-  res.send(lines.join('\n'));
+  res.send(`\uFEFF${lines.join('\n')}`);
 }));
 
 // ---------------------------------------------------------------------------

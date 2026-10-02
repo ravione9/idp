@@ -6336,6 +6336,7 @@ function initUsersTab(panel, me = null) {
         </div>
         <div class="page-toolbar-actions">
           <button type="button" class="btn btn-secondary btn-sm btn-with-icon" id="ud-refresh-btn">${svgIcon('refresh')}<span>Refresh</span></button>
+          <button type="button" class="btn btn-secondary btn-sm btn-with-icon" id="ud-export-btn" title="Download all users matching the current filters (includes state)">${svgIcon('download')}<span>Export all</span></button>
           <button type="button" class="btn btn-secondary btn-sm" id="ud-bulk-upload-btn">Bulk upload</button>
           <button type="button" class="btn btn-secondary btn-sm" id="ud-bulk-password-btn">Bulk password update</button>
           <button type="button" class="btn btn-primary btn-sm btn-with-icon" id="ud-create-btn">${svgIcon('plus')}<span>Local user</span></button>
@@ -7983,6 +7984,50 @@ function initUsersTab(panel, me = null) {
   });
 
   panel.querySelector('#ud-refresh-btn').addEventListener('click', () => refreshUsers());
+
+  panel.querySelector('#ud-export-btn')?.addEventListener('click', async () => {
+    const btn = panel.querySelector('#ud-export-btn');
+    const f = getFilters();
+    const includeInactive = f.state === '__all__';
+    const apiState = includeInactive ? '' : f.state;
+    const extras = currentFilters();
+    if (btn) { btn.disabled = true; btn.setAttribute('aria-busy', 'true'); }
+    try {
+      const url = api.exportUsersUrl({
+        q: f.q,
+        state: apiState,
+        source: f.source,
+        includeInactive,
+        department: extras.department,
+        manager: extras.manager,
+        location: extras.location,
+        employeeType: extras.employeeType,
+      });
+      const res = await fetch(url, { credentials: 'include' });
+      if (!res.ok) {
+        let msg = res.statusText;
+        try {
+          const body = await res.json();
+          msg = body.error || body.message || msg;
+        } catch { /* ignore */ }
+        throw new Error(msg || 'Export failed');
+      }
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = URL.createObjectURL(blob);
+      a.download = `directory-users-${stamp}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(a.href);
+      toast('User export downloaded (includes state)');
+    } catch (e) {
+      toast(e.message || 'Export failed', 'error');
+    } finally {
+      if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); }
+    }
+  });
 
   ['#ud-dept-filter', '#ud-mgr-filter', '#ud-loc-filter', '#ud-type-filter'].forEach((sel) => {
     panel.querySelector(sel)?.addEventListener('change', () => refreshUsers());

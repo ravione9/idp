@@ -604,7 +604,7 @@ To add a new migration:
 | `GET` | `/api/admin/bulk-passwords/template` | CSV template for bulk password update (`email`, `new_password`) |
 | `POST` | `/api/admin/bulk-passwords/validate` | Dry-run validation for bulk password CSV rows |
 | `POST` | `/api/admin/bulk-passwords/batch` | Apply password updates with local + AD/Google writeback (max 500 rows per request) |
-| `GET` | `/api/admin/users/export` | CSV export of directory users |
+| `GET` | `/api/admin/users/export` | CSV export of directory users matching list filters (`q`, `source`, `state` / `includeInactive=1`, department/manager/location/type). Columns include **`state`** (`ilg_state`) and **`sources`**. Max 100,000 rows. |
 | `POST` | `/api/admin/users/bulk-action` | Bulk enable/disable/delete/reset/assign/welcome |
 | `GET/PUT` | `/api/admin/directory/google/attr-maps` | Google → local attribute mapping |
 | `GET/PUT` | `/api/admin/directory/google/sync-settings` | Per-attribute sync toggles + frequency |
@@ -1138,16 +1138,15 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### `d90e104` — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
+### `b104617` — 2026-10-02 — Universal Directory: Export all users with state
 
-**Why** — After dual-directory resync + search fixes, QC still found: (1) Sync from directory left AD/Google source badges ACTIVE when the probe said “no account”; (2) Google resync treated unknown `suspended` as active; (3) probe-complete no-ops returned HTTP 409 (red error in UI); (4) “Local only” filter included hybrid AD+local users; (5) ILG states like `SUSPENDED_AUTO` rendered as raw neutral badges.
+**Why** — Directory Sync → Users had no way to download the full filtered directory. Admins needed a CSV of all matching users that includes lifecycle **state** (ACTIVE / SUSPENDED_AUTO / …).
 
 **What changed:**
 
-- **`directory-resync.ts`** — on per-source `NOT_FOUND`, mark that system’s identity link `DELETED`; if the suspending directory is gone and another source is still enabled, restore portal access.
-- **`google-sync.ts` / `ad-sync.ts`** — unknown Google `suspended` skips lifecycle; Google connector accepts `CONFIGURED`; AD disable sets `sync_status`.
-- **`admin-users.ts`** — resync no-op returns 200; Local filter matches stats; LIKE wildcard escape; safer domain classification; domain search also matches identity external ids.
-- **`views-stubs.js`** — ILG state badges; false-Local sources column; pagination reclamps; “Already up to date” for resync no-ops.
+- **`GET /api/admin/users/export`** — uses the same filters as the Users list; CSV columns include `state` (`ilg_state`) and `sources`; BOM for Excel; up to 100k rows.
+- **`web/js/views-stubs.js`** — **Export all** toolbar button downloads CSV for the current filters.
+- **`web/js/api-admin.js`** — `exportUsersUrl()` builds the filtered export URL.
 
 ### `d90e104` — 2026-10-01 — QC: directory resync badges, search Local filter, state badges
 
