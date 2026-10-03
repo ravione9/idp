@@ -1139,7 +1139,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-10-03 — Skip portal suspend when still active in another directory
+### `5c3d0f0` — 2026-10-03 — Skip portal suspend when still active in another directory
 
 **Why** — During dual-directory rollout, many users are suspended in one directory (e.g. Google) but still active in another (e.g. AD). Auto-suspend was locking them out of the portal.
 
