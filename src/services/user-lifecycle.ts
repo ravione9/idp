@@ -300,7 +300,8 @@ export async function terminateUser(empId: string, reason: string, initiatedBy: 
 // ---------------------------------------------------------------------------
 
 /** Suspend portal access when AD or Google marks a user disabled (sets ilg_state_since for 24h cleanup).
- *  @returns true when an FSM suspend was applied; false when skipped (already non-accessible). */
+ *  @returns true when an FSM suspend was applied; false when skipped (already non-accessible or
+ *  admin opted to keep portal active while another directory link is still ACTIVE). */
 export async function applyDirectorySourceDisabled(
   empId: string,
   source: 'AD' | 'GOOGLE',
@@ -315,6 +316,15 @@ export async function applyDirectorySourceDisabled(
 
   if (!isPortalAccessible(emp.ilg_state)) {
     logger.debug({ empId, source, ilg_state: emp.ilg_state }, 'Directory disable: already suspended, skipping side effects');
+    return false;
+  }
+
+  // Dual-directory rollout: keep portal ACTIVE if another AD/Google link is still ACTIVE.
+  if (await shouldSkipSuspendBecauseActiveElsewhere(empId, source)) {
+    logger.info(
+      { empId, source, reason },
+      'Directory disable: skip portal suspend — still ACTIVE in another directory (admin setting)',
+    );
     return false;
   }
 
@@ -338,6 +348,38 @@ export async function applyDirectorySourceDisabled(
 
   logger.info({ empId, source, ilg_state: emp.ilg_state, detail }, 'Directory source disabled — portal access revoked');
   return true;
+}
+
+/**
+ * When general_settings.skip_suspend_if_active_elsewhere is on, do not portal-suspend
+ * if the employee still has an ACTIVE AD or Google identity link on a different system.
+ */
+async function shouldSkipSuspendBecauseActiveElsewhere(
+  empId: string,
+  disablingSource: 'AD' | 'GOOGLE',
+): Promise<boolean> {
+  try {
+    const setting = await queryOne<{ skip_suspend_if_active_elsewhere: number | boolean }>(
+      `SELECT skip_suspend_if_active_elsewhere FROM general_settings WHERE id = 1`,
+      [],
+    );
+    if (!setting || !Number(setting.skip_suspend_if_active_elsewhere)) return false;
+
+    const other = await queryOne<{ c: number }>(
+      `SELECT COUNT(*) AS c
+         FROM identity_links
+        WHERE emp_id = ?
+          AND status = 'ACTIVE'
+          AND \`system\` IN ('AD', 'GOOGLE')
+          AND \`system\` <> ?`,
+      [empId, disablingSource],
+    );
+    return Number(other?.c ?? 0) > 0;
+  } catch (err) {
+    // Column missing on older DBs before migration — fail open to previous behaviour (suspend).
+    logger.debug({ empId, disablingSource, err }, 'Directory disable: could not evaluate skip-suspend setting');
+    return false;
+  }
 }
 
 /** Re-enable portal access when directory source reports user active again (does not override admin suspend).

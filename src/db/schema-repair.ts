@@ -69,4 +69,15 @@ export async function repairSchemaDrift(): Promise<void> {
     );
     logger.info('Schema repair: employees.mfa_grace_started_at added');
   }
+
+  if (!(await columnExists('general_settings', 'skip_suspend_if_active_elsewhere'))) {
+    logger.warn('Schema repair: adding general_settings.skip_suspend_if_active_elsewhere');
+    await execute(
+      `ALTER TABLE general_settings
+         ADD COLUMN skip_suspend_if_active_elsewhere TINYINT(1) NOT NULL DEFAULT 0
+           COMMENT '1 = skip DIRECTORY_DISABLED portal suspend when another AD/Google link is ACTIVE'`,
+      [],
+    );
+    logger.info('Schema repair: general_settings.skip_suspend_if_active_elsewhere added');
+  }
 }
