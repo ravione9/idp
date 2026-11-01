@@ -2,7 +2,7 @@
 # GitLab CI variables: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION
 # Optional: GITLAB_READ_TOKEN (read multiverse-pipeline + metadata + helm)
 # Checkmarx: CX_BASE_URI, CX_TENANT, CX_CLIENT_ID, CX_CLIENT_SECRET, CX_BASE_AUTH_URI
-# Notify: AWS_* (SES SendEmail); NOTIFY_EMAILS optional; NOTIFY_FROM must be SES-verified
+# Notify: SES_AWS_ACCESS_KEY_ID / SES_AWS_SECRET_ACCESS_KEY (dedicated SES acct, ap-south-1); NOTIFY_FROM verified
 #
 # Stages: notify → Checkmarx → Kaniko build → Helm deploy (shared via multiverse-pipeline)
 # Prod only (no preprod / no ECR promote yet)
