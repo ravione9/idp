@@ -2,9 +2,11 @@
 # GitLab CI variables: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION
 # Optional: GITLAB_READ_TOKEN (read multiverse-pipeline + metadata + helm)
 # Checkmarx: CX_BASE_URI, CX_TENANT, CX_CLIENT_ID, CX_CLIENT_SECRET, CX_BASE_AUTH_URI
+# Notify: SMTP_PASSWORD (required); NOTIFY_EMAILS optional override
 #
-# Stages: Checkmarx → Kaniko build → Helm deploy (shared via multiverse-pipeline)
+# Stages: notify → Checkmarx → Kaniko build → Helm deploy (shared via multiverse-pipeline)
 # Prod only (no preprod / no ECR promote yet)
+# Emails: pipeline start (.pre) + success/failure (.post)
 # Run pipeline → Play build-prod → Play deploy-prod
 
 spec:
@@ -22,6 +24,14 @@ stages:
   - deploy
 
 include:
+  - project: infra-platform/multiverse-pipeline
+    ref: $[[ inputs.PIPELINE_REF ]]
+    file: stages/notify.yaml
+    inputs:
+      COMPONENT_NAME: multiverse
+      SVC_NAME: idp
+      PIPELINE_REF: $[[ inputs.PIPELINE_REF ]]
+
   - project: infra-platform/multiverse-pipeline
     ref: $[[ inputs.PIPELINE_REF ]]
     file: stages/checkmarx.yaml
