@@ -69,4 +69,4 @@ USER lilg
 
 # Use dumb-init so node is not PID 1 (proper signal handling)
 ENTRYPOINT ["/usr/bin/dumb-init", "--"]
-CMD ["node", "dist/index.js"]
+CMD ["node", "-r", "newrelic", "dist/index.js"]

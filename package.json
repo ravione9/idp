@@ -14,12 +14,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@aws-sdk/client-secrets-manager": "^3.600.0",
+    "@aws-sdk/client-sqs": "^3.600.0",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/auto-instrumentations-node": "^0.56.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.57.0",
     "@opentelemetry/sdk-node": "^0.57.0",
-    "@aws-sdk/client-secrets-manager": "^3.600.0",
-    "@aws-sdk/client-sqs": "^3.600.0",
     "@simplewebauthn/server": "^13.3.2",
     "axios": "^1.18.1",
     "bcryptjs": "^3.0.3",
@@ -30,6 +30,7 @@
     "jose": "^5.4.0",
     "ldapts": "^9.0.0",
     "mysql2": "^3.10.1",
+    "newrelic": "^12.25.1",
     "node-forge": "^1.4.0",
     "nodemailer": "^9.0.3",
     "otplib": "^13.4.1",
