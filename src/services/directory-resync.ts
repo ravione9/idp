@@ -13,6 +13,7 @@ import { resyncGoogleUserByEmpId, type GoogleResyncResult } from './google-sync.
 import {
   applyDirectorySourceEnabled,
   deprovisionUser,
+  reconcilePortalSuspendWhenAllDirectoryLinksDisabled,
 } from './user-lifecycle.js';
 import { ILGState } from '../fsm/states.js';
 import logger from '../utils/logger.js';
@@ -223,6 +224,12 @@ export async function resyncEmployeeFromDirectories(
     if (reenabled) {
       changed = true;
       messages.push('Portal access restored — suspending directory no longer has the account');
+    }
+
+    const reconciled = await reconcilePortalSuspendWhenAllDirectoryLinksDisabled(empId);
+    if (reconciled > 0) {
+      changed = true;
+      messages.push('Portal suspended — all Active Directory and Google identity links are disabled');
     }
   }
 

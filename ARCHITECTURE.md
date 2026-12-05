@@ -1139,6 +1139,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### `ea82e4d` — 2026-12-05 — Single-user directory resync: reconcile portal suspend
+
+**Why** — “Sync from directory” did not run `reconcilePortalSuspendWhenAllDirectoryLinksDisabled`, so users with both AD/Google links **DISABLED** could stay **ACTIVE** when skip-suspend-if-active-elsewhere had deferred earlier auto-suspend.
+
+**What changed:** **`resyncEmployeeFromDirectories`** calls reconcile for that `emp_id` after per-directory probes (unless deprovisioned).
+
 ### `fcfb4ba` — 2026-12-05 — Dual-directory: suspend when all links disabled; fix outbound re-enable
 
 **Why** — With “skip suspend if active elsewhere”, users disabled in both AD and Google could stay **ACTIVE** in the portal; outbound sync then **re-enabled** AD/Google accounts because portal state was still ACTIVE.
@@ -1232,7 +1238,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 - **`runAdSync(connectorId, { runType })`** + `triggerConnectorSync(…, { runType })` — AD and Google both accept `FULL_SYNC`; `POST /api/iga/connectors/:id/sync` takes `{ runType }` and returns the `runId`.
 - **`GET /api/iga/connectors/:id/runs/:runId`** — single-run status for polling; `waitForLatestRunId()` in `connector-run-lifecycle.ts` resolves the id for a fire-and-forget run.
 - **`POST /api/admin/directory/google/{full-sync,sync-now}`** — now start the sync and return immediately (`status: STARTED` + `runId`); a stale run is force-reclaimed first so a previous timeout cannot block the admin. Audit entries are written when the run finishes.
-- **`POST /api/admin/users/:empId/resync-directory`** + **`src/services/directory-resync.ts`** — probes **both** directories and writes whatever each reports: `resyncAdUserByEmpId()` matches sAMAccountName link → objectGUID/employeeID → email, `resyncGoogleUserByEmpId()` matches stored Google id → primary email (never email first, since that is what goes stale). Each probe returns `UPDATED | NOT_FOUND | NO_CONNECTOR | CONFLICT | ERROR`. Suspended Google / disabled AD accounts also run the same lifecycle as full inbound sync (`applyDirectorySourceDisabled` / `Enabled`).
+- **`POST /api/admin/users/:empId/resync-directory`** + **`src/services/directory-resync.ts`** — probes **both** directories and writes whatever each reports: `resyncAdUserByEmpId()` matches sAMAccountName link → objectGUID/employeeID → email, `resyncGoogleUserByEmpId()` matches stored Google id → primary email (never email first, since that is what goes stale). Each probe returns `UPDATED | NOT_FOUND | NO_CONNECTOR | CONFLICT | ERROR`. Suspended Google / disabled AD accounts also run the same lifecycle as full inbound sync (`applyDirectorySourceDisabled` / `Enabled`), then **`reconcilePortalSuspendWhenAllDirectoryLinksDisabled(empId)`** when every AD/Google link is disabled.
 - **Absent-everywhere removal** — when every *configured* directory answers `NOT_FOUND`, the employee is deprovisioned (`deprovisionUser`, sessions + app access revoked, AD/Google links marked `DELETED`), which hides them from the Universal Directory. Never triggered by a missing connector, a bind error, or an email clash, and never for accounts with an active `local_accounts` row or with no directory link at all.
 - **Directory Sources** — per-row **Full sync** button; **Google sync settings** and the button both poll the run and report processed / OK / failed counts.
 - **User profile drawer** — **Sync from directory** button (confirms before removal, lists the per-source outcome; warns when the source account is disabled/suspended).
