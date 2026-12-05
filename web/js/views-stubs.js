@@ -9872,6 +9872,13 @@ export async function viewGeneralSettings(content) {
               </span>
             </label>
           </div>
+          <div class="form-group">
+            <label class="form-label">Auto-deprovision after suspend (minutes)</label>
+            <input class="form-input" id="gs-deprovision-min" type="number" min="1" max="10080" value="${s.deprovision_after_minutes ?? 30}">
+            <p class="muted" style="font-size:0.75rem;margin:0.25rem 0 0">
+              Removes users from the Universal Directory after they stay in <code>SUSPENDED_AUTO</code>, <code>SUSPENDED_HR</code>, or <code>DEPARTED</code> at least this long (scheduler runs about every 5 minutes). Default 30.
+            </p>
+          </div>
           <p class="muted" style="font-size:0.8rem;margin:0 0 0.75rem">MFA policy and SMTP/SMS delivery are configured under Authentication → Strong Auth Methods → MFA Methods.</p>
           <div class="form-group"><label class="form-label">Password Min Length</label><input class="form-input" id="gs-pwmin" type="number" value="${s.password_min_length??10}"></div>
           <div class="form-group"><label class="form-label">MFA Grace Period (days)</label><input class="form-input" id="gs-mfagrace" type="number" value="${s.mfa_grace_period_days??14}"></div>
@@ -9970,6 +9977,7 @@ export async function viewGeneralSettings(content) {
         allow_local_login: wrap.querySelector('#gs-local').checked,
         allow_google_login: wrap.querySelector('#gs-google').checked,
         skip_suspend_if_active_elsewhere: wrap.querySelector('#gs-skip-suspend-elsewhere').checked,
+        deprovision_after_minutes: parseInt(wrap.querySelector('#gs-deprovision-min').value, 10) || 30,
         password_min_length: parseInt(wrap.querySelector('#gs-pwmin').value, 10) || 10,
         mfa_grace_period_days: parseInt(wrap.querySelector('#gs-mfagrace').value, 10) || 14,
         audit_retention_days: parseInt(wrap.querySelector('#gs-audit').value, 10) || 365,

@@ -10,6 +10,8 @@ import { queryOne, execute } from '../db/connection.js';
 import { getGoogleOidcConfig, googleOidcCredentialPairMismatch, isGoogleOidcConfigured } from '../auth/google-oidc-config.js';
 import { parseGoogleHostedDomains } from '../auth/google-domains.js';
 import { invalidateSessionPolicyCache } from '../services/session-policy.js';
+import { invalidateDeprovisionGraceCache } from '../services/deprovision-scheduler.js';
+import { z } from 'zod';
 
 const router = Router();
 router.use(requireAuth);
@@ -150,6 +152,8 @@ router.get('/', asyncHandler(async (_req: Request, res: Response) => {
   });
 }));
 
+const deprovisionMinutesField = z.coerce.number().int().min(1).max(10_080).optional();
+
 // PUT /
 router.put('/', asyncHandler(async (req: Request, res: Response) => {
   const {
@@ -157,6 +161,7 @@ router.put('/', asyncHandler(async (req: Request, res: Response) => {
     session_absolute_hours, password_min_length, mfa_grace_period_days,
     audit_retention_days, allow_google_login, allow_local_login,
     skip_suspend_if_active_elsewhere,
+    deprovision_after_minutes,
     maintenance_mode, maintenance_msg,
   } = req.body as Record<string, unknown>;
   const empId = (req as unknown as { user?: { empId?: string } }).user?.empId ?? null;
@@ -176,14 +181,34 @@ router.put('/', asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
+  let deprovisionMinutes = 30;
+  if (deprovision_after_minutes !== undefined && deprovision_after_minutes !== null && deprovision_after_minutes !== '') {
+    const parsed = deprovisionMinutesField.safeParse(deprovision_after_minutes);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Auto-deprovision delay must be between 1 and 10080 minutes (7 days).' });
+      return;
+    }
+    deprovisionMinutes = parsed.data ?? 30;
+  } else {
+    try {
+      const cur = await queryOne<{ deprovision_after_minutes: number }>(
+        `SELECT deprovision_after_minutes FROM general_settings WHERE id = 1`,
+        [],
+      );
+      deprovisionMinutes = Math.min(10_080, Math.max(1, Number(cur?.deprovision_after_minutes ?? 30)));
+    } catch {
+      deprovisionMinutes = 30;
+    }
+  }
+
   await execute(
     `INSERT INTO general_settings
        (id, display_name, support_email, default_session_hours,
         session_absolute_hours, password_min_length, mfa_grace_period_days,
         audit_retention_days, allow_google_login, allow_local_login,
-        skip_suspend_if_active_elsewhere,
+        skip_suspend_if_active_elsewhere, deprovision_after_minutes,
         maintenance_mode, maintenance_msg, updated_by, updated_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())
      ON DUPLICATE KEY UPDATE
        display_name = VALUES(display_name),
        support_email = VALUES(support_email),
@@ -195,6 +220,7 @@ router.put('/', asyncHandler(async (req: Request, res: Response) => {
        allow_google_login = VALUES(allow_google_login),
        allow_local_login = VALUES(allow_local_login),
        skip_suspend_if_active_elsewhere = VALUES(skip_suspend_if_active_elsewhere),
+       deprovision_after_minutes = VALUES(deprovision_after_minutes),
        maintenance_mode = VALUES(maintenance_mode),
        maintenance_msg = VALUES(maintenance_msg),
        updated_by = VALUES(updated_by),
@@ -206,9 +232,11 @@ router.put('/', asyncHandler(async (req: Request, res: Response) => {
      allow_google_login !== undefined ? (allow_google_login ? 1 : 0) : 1,
      allow_local_login !== undefined ? (allow_local_login ? 1 : 0) : 1,
      skipSuspendFlag,
+     deprovisionMinutes,
      maintenance_mode ? 1 : 0, maintenance_msg ?? null, empId],
   );
   invalidateSessionPolicyCache();
+  invalidateDeprovisionGraceCache();
   res.json({ success: true });
 }));
 
