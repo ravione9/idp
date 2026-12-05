@@ -1140,7 +1140,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-12-05 — Harden directory suspend reconcile and deprovision path
+### `9ef95dc` — 2026-12-05 — Harden directory suspend reconcile and deprovision path
 
 **Why** — Users could stay **ACTIVE** with all AD/Google links **DISABLED** (outbound AD re-linked as ACTIVE, reconcile only after inbound). **Auto-deprovision** never runs until `SUSPENDED_AUTO` + 24h.
 
