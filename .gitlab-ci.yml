@@ -9,7 +9,8 @@
 # Emails via AWS SES: pipeline start (.pre) + success/failure (.post)
 # Run pipeline → Play build-prod → Play deploy-prod
 #
-# MR pipelines need read access to infra-platform/multiverse-pipeline (shared include below).
+# multiverse-pipeline includes load only for manual (web) prod pipelines — MR and push-to-main
+# run npm run build here so merge checks pass without cross-project CI read access.
 
 spec:
   inputs:
@@ -30,6 +31,8 @@ include:
   - project: infra-platform/multiverse-pipeline
     ref: $[[ inputs.PIPELINE_REF ]]
     file: stages/notify.yaml
+    rules:
+      - if: $CI_PIPELINE_SOURCE == "web"
     inputs:
       COMPONENT_NAME: multiverse
       SVC_NAME: idp
@@ -38,6 +41,8 @@ include:
   - project: infra-platform/multiverse-pipeline
     ref: $[[ inputs.PIPELINE_REF ]]
     file: stages/checkmarx.yaml
+    rules:
+      - if: $CI_PIPELINE_SOURCE == "web"
     inputs:
       COMPONENT_NAME: multiverse
       SVC_NAME: idp
@@ -48,6 +53,8 @@ include:
   - project: infra-platform/multiverse-pipeline
     ref: $[[ inputs.PIPELINE_REF ]]
     file: stages/build.yaml
+    rules:
+      - if: $CI_PIPELINE_SOURCE == "web"
     inputs:
       COMPONENT_NAME: multiverse
       SVC_NAME: idp
@@ -60,6 +67,8 @@ include:
   - project: infra-platform/multiverse-pipeline
     ref: $[[ inputs.PIPELINE_REF ]]
     file: stages/deploy.yaml
+    rules:
+      - if: $CI_PIPELINE_SOURCE == "web"
     inputs:
       COMPONENT_NAME: multiverse
       SVC_NAME: idp
@@ -79,8 +88,7 @@ workflow:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - when: never
 
-mr-verify:
-  stage: verify
+.npm-verify:
   image: node:20-alpine
   tags:
     - docker
@@ -88,5 +96,15 @@ mr-verify:
     - npm ci
   script:
     - npm run build
+
+mr-verify:
+  extends: .npm-verify
+  stage: verify
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+main-verify:
+  extends: .npm-verify
+  stage: verify
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "push"
