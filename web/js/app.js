@@ -471,20 +471,28 @@ async function navigate(key, opts = {}) {
 
   const content = document.getElementById('content');
   const viewTab = tab || ROUTE_DEFAULT_TABS[key] || null;
-  const view = await resolveView(route);
+  try {
+    const view = await resolveView(route);
 
-  const needsMe = new Set(['home', 'settings', 'applications']);
-  if (needsMe.has(key)) {
-    if (key === 'applications') await view(me, content, state.appsTab);
-    else if (key === 'settings') await view(me, content, viewTab);
-    else if (key === 'home') await view(me, content, viewTab);
-    else await view(me, content);
-  } else if (key === 'audit' || key === 'govReports' || key === 'radiusVpn' || key === 'workflowLibrary' || key === 'groups' || key === 'attendanceIga') {
-    await view(content, viewTab);
-  } else if (key === 'directorySync') {
-    await view(content, viewTab, me);
-  } else {
-    await view(content);
+    const needsMe = new Set(['home', 'settings', 'applications']);
+    if (needsMe.has(key)) {
+      if (key === 'applications') await view(me, content, state.appsTab);
+      else if (key === 'settings') await view(me, content, viewTab);
+      else if (key === 'home') await view(me, content, viewTab);
+      else await view(me, content);
+    } else if (key === 'audit' || key === 'govReports' || key === 'radiusVpn' || key === 'workflowLibrary' || key === 'groups' || key === 'attendanceIga') {
+      await view(content, viewTab);
+    } else if (key === 'directorySync') {
+      await view(content, viewTab, me);
+    } else {
+      await view(content);
+    }
+  } catch (err) {
+    console.error('Navigation failed:', key, err);
+    content.innerHTML = `<div class="enduser-page" style="padding:2rem">
+      <div class="alert alert-error">${esc(String(err?.message || err))}</div>
+      <p class="muted">Try refreshing the page. If this persists, contact IT.</p>
+    </div>`;
   }
 }
 

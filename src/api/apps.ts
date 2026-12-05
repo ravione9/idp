@@ -16,13 +16,14 @@ import {
   canUserLaunchApp,
   getApplicationAllowedCidrs,
 } from '../services/app-access-policy.js';
+import { asyncHandler } from '../utils/async-handler.js';
 
 const router = Router();
 
 // ---------------------------------------------------------------------------
 // GET /api/apps — SAML + OIDC apps the current user may see (grant-based)
 // ---------------------------------------------------------------------------
-router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> => {
+router.get('/', requireAuth, asyncHandler(async (req: Request, res: Response): Promise<void> => {
   const user = req.user!;
 
   const emp = await getEmployeeForSaml(user.empId);
@@ -79,6 +80,6 @@ router.get('/', requireAuth, async (req: Request, res: Response): Promise<void> 
     ssoAllowed: canReceiveSamlAssertion(emp),
     data: entitled,
   });
-});
+}));
 
 export default router;

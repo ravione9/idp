@@ -91,4 +91,28 @@ export async function repairSchemaDrift(): Promise<void> {
     );
     logger.info('Schema repair: general_settings.deprovision_after_minutes added');
   }
+
+  if (!(await columnExists('saml_service_providers', 'release_groups'))) {
+    logger.warn('Schema repair: adding saml_service_providers group release columns');
+    await execute(
+      `ALTER TABLE saml_service_providers
+         ADD COLUMN release_groups TINYINT(1) NOT NULL DEFAULT 0,
+         ADD COLUMN groups_attribute_name VARCHAR(120) NOT NULL DEFAULT 'groups',
+         ADD COLUMN groups_value_format ENUM('NAME','EXTERNAL_ID') NOT NULL DEFAULT 'NAME'`,
+      [],
+    );
+    logger.info('Schema repair: saml_service_providers group release columns added');
+  }
+
+  if (!(await columnExists('oidc_clients', 'release_groups'))) {
+    logger.warn('Schema repair: adding oidc_clients group release columns');
+    await execute(
+      `ALTER TABLE oidc_clients
+         ADD COLUMN release_groups TINYINT(1) NOT NULL DEFAULT 0,
+         ADD COLUMN groups_claim_name VARCHAR(120) NOT NULL DEFAULT 'groups',
+         ADD COLUMN groups_value_format ENUM('NAME','EXTERNAL_ID') NOT NULL DEFAULT 'NAME'`,
+      [],
+    );
+    logger.info('Schema repair: oidc_clients group release columns added');
+  }
 }

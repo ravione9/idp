@@ -686,11 +686,7 @@ export async function viewHome(me, content, initialTab = 'all') {
 
   let allApps = [];
   let samlEnabled = false;
-  try {
-    const r = await api.apps();
-    samlEnabled = !!r.samlEnabled;
-    allApps = r.data || [];
-  } catch { /* ignore */ }
+  let appsLoadError = '';
 
   let favs = JSON.parse(localStorage.getItem('idp_fav_apps') || '[]');
   let activeTab = initialTab === 'favs' ? 'favs' : 'all';
@@ -760,12 +756,41 @@ export async function viewHome(me, content, initialTab = 'all') {
           <button class="home-tab${activeTab === 'all' ? ' active' : ''}" data-tab="all">All Apps</button>
           <button class="home-tab${activeTab === 'favs' ? ' active' : ''}" data-tab="favs">⭐ Favorites</button>
         </div>
-        <div id="apps-render"></div>
+        <div id="apps-render"><div class="loading-row"><span class="spinner"></span> Loading applications…</div></div>
       </div>
     </div>
   `);
 
+  content.replaceChildren(wrap);
+
   const appsRender = wrap.querySelector('#apps-render');
+
+  (async () => {
+    try {
+      const timeoutMs = 25_000;
+      const r = await Promise.race([
+        api.apps(),
+        new Promise((_, reject) => {
+          setTimeout(() => reject(new Error('Applications request timed out')), timeoutMs);
+        }),
+      ]);
+      samlEnabled = !!r.samlEnabled;
+      allApps = r.data || [];
+    } catch (e) {
+      appsLoadError = e?.message || 'Could not load applications';
+    }
+    const welcome = wrap.querySelector('.welcome-banner p');
+    if (welcome) {
+      welcome.textContent = samlEnabled
+        ? `Your single sign-on launchpad. ${allApps.length} apps available`
+        : 'SAML IdP is being configured by an administrator';
+    }
+    if (appsLoadError) {
+      appsRender.innerHTML = `<div class="alert alert-error">${esc(appsLoadError)}. Try refresh or sign in again.</div>`;
+      return;
+    }
+    redraw();
+  })();
 
   function redraw() {
     appsRender.innerHTML = renderApps();
@@ -810,8 +835,7 @@ export async function viewHome(me, content, initialTab = 'all') {
     });
   });
 
-  if (!wrap.querySelector('#home-search').value) redraw();
-  content.replaceChildren(wrap);
+  if (!wrap.querySelector('#home-search').value && allApps.length) redraw();
 }
 
 /* ---------- My Access ---------- */
