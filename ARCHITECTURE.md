@@ -1142,7 +1142,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-12-05 — Default auto-deprovision grace 30 minutes
+### `857ec0f` — 2026-12-05 — Default auto-deprovision grace 30 minutes
 
 **Why** — Suspended directory users should be removed from the portal catalog sooner than the previous 24h default.
 
