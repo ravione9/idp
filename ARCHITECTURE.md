@@ -1139,7 +1139,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-12-05 — Dual-directory: suspend when all links disabled; fix outbound re-enable
+### `fcfb4ba` — 2026-12-05 — Dual-directory: suspend when all links disabled; fix outbound re-enable
 
 **Why** — With “skip suspend if active elsewhere”, users disabled in both AD and Google could stay **ACTIVE** in the portal; outbound sync then **re-enabled** AD/Google accounts because portal state was still ACTIVE.
 
