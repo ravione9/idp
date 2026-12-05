@@ -873,6 +873,8 @@ Layout: a fixed dark **top primary nav** (workspace) + a **left sidebar** that s
 | `SMS_API_URL` / `SMS_API_KEY` | optional fallback | — | SMS gateway if Admin GUI SMS fields are empty |
 | `DYNAMIC_GROUP_RECONCILE_ENABLED` | optional | `true` | Set `false` to disable the 5-minute dynamic group membership sweep |
 | `DYNAMIC_GROUP_RECONCILE_INTERVAL_MS` | optional | `300000` | Interval between dynamic group reconcile sweeps (minimum 60000) |
+| `DEPROVISION_AFTER_MINUTES` | no | `30` | Auto-deprovision `SUSPENDED_AUTO` / `SUSPENDED_HR` / `DEPARTED` users after this many minutes in that state (sweep runs every ~5 min). Takes precedence when set. |
+| `DEPROVISION_AFTER_HOURS` | no | — | Legacy override: grace period in whole hours (converted to minutes). Ignored when `DEPROVISION_AFTER_MINUTES` is set. When neither is set, default is **30 minutes**. |
 | `MFA_OTP_DEV_LOG` | no | — | Dev only fallback; prefer Admin GUI “Development mode” toggle |
 | `SMS_DEV_LOG` | no | — | Dev only fallback; prefer Admin GUI “SMS development log” |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_RP_NAME` | no | request hostname / `Lenskart IdP` | WebAuthn relying party |
@@ -1139,6 +1141,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 ## 15. Change log
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
+
+### (pending) — 2026-12-05 — Default auto-deprovision grace 30 minutes
+
+**Why** — Suspended directory users should be removed from the portal catalog sooner than the previous 24h default.
+
+**What changed:** `deprovision-scheduler` uses `INTERVAL ? MINUTE`; default **30** via `DEPROVISION_AFTER_MINUTES`; `DEPROVISION_AFTER_HOURS` still supported.
 
 ### `9ef95dc` — 2026-12-05 — Harden directory suspend reconcile and deprovision path
 
@@ -1897,7 +1905,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 **What changed:**
 
 - **`src/services/user-lifecycle.ts`** — `applyDirectorySourceDisabled` / `applyDirectorySourceEnabled` (FSM + session revoke); `deprovisionUser`; bulk suspend uses FSM (`ilg_state_since` tracked).
-- **`src/services/deprovision-scheduler.ts`** — every 5 min, deprovisions `SUSPENDED_AUTO` / `SUSPENDED_HR` / `DEPARTED` users after 24h (`DEPROVISION_AFTER_HOURS` env, default 24).
+- **`src/services/deprovision-scheduler.ts`** — every 5 min, deprovisions `SUSPENDED_AUTO` / `SUSPENDED_HR` / `DEPARTED` users after grace period (default **30 min**; `DEPROVISION_AFTER_MINUTES` or `DEPROVISION_AFTER_HOURS`).
 - **`src/services/ad-sync.ts`**, **`google-sync.ts`** — inbound disable calls lifecycle helper; inbound enable no longer overwrites admin suspend.
 - **`src/fsm/states.ts`** — allow `SUSPENDED_AUTO → DEPROVISIONED`.
 - **`src/api/admin-users.ts`** — bulk disable/delete use lifecycle service (sessions revoked, outbox enqueued).
