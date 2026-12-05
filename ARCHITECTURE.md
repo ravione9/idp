@@ -1142,7 +1142,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### `364e7a5` — 2026-12-05 — General Settings: auto-deprovision grace (minutes)
+### `065905d` — 2026-12-05 — General Settings: auto-deprovision grace (minutes)
 
 **Why** — Operators should set deprovision delay in the admin UI, not only via env vars.
 
