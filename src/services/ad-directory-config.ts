@@ -225,11 +225,11 @@ export function isImportableAdDirectoryUser(
   return true;
 }
 
-/** Outbound provision: skip auto-create for Google-only employees or when OU scope is inbound-only. */
+/** Outbound provision: skip auto-create when an active Google link exists, or when OU scope is inbound-only. */
 export function employeeEligibleForAdProvision(
   emailCorp: string,
   scope: AdSyncScope,
-  hasGoogleLink: boolean,
+  hasActiveGoogleLink: boolean,
 ): boolean {
   const email = emailCorp.trim().toLowerCase();
   if (!email) return false;
@@ -243,8 +243,8 @@ export function employeeEligibleForAdProvision(
     return false;
   }
 
-  // Full-directory inbound scope: still skip employees that only exist via Google sync.
-  if (hasGoogleLink) return false;
+  // Full-directory inbound scope: skip only when still linked to an active Google account.
+  if (hasActiveGoogleLink) return false;
 
   return true;
 }

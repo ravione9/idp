@@ -299,6 +299,81 @@ export async function terminateUser(empId: string, reason: string, initiatedBy: 
 // Directory sync — propagate disable/enable from AD / Google within sync cycle
 // ---------------------------------------------------------------------------
 
+async function getDirectoryLinkStats(empId: string): Promise<{ total: number; active: number }> {
+  const row = await queryOne<{ total: number; active: number }>(
+    `SELECT COUNT(*) AS total,
+            SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END) AS active
+       FROM identity_links
+      WHERE emp_id = ?
+        AND \`system\` IN ('AD', 'GOOGLE')
+        AND status != 'DELETED'`,
+    [empId],
+  );
+  return {
+    total: Number(row?.total ?? 0),
+    active: Number(row?.active ?? 0),
+  };
+}
+
+/** True when the employee has AD/Google links and none are ACTIVE (all DISABLED, etc.). */
+export async function allDirectoryLinksDisabled(empId: string): Promise<boolean> {
+  const { total, active } = await getDirectoryLinkStats(empId);
+  return total > 0 && active === 0;
+}
+
+/** Suspend portal when every AD/Google identity link is disabled (bypasses skip-suspend-if-active-elsewhere). */
+export async function suspendPortalIfAllDirectoryLinksDisabled(empId: string): Promise<boolean> {
+  if (!(await allDirectoryLinksDisabled(empId))) return false;
+  return applyDirectorySourceDisabled(
+    empId,
+    'AD',
+    'all_directory_links_disabled',
+    { detail: 'All AD and Google identity links are disabled — suspending portal access' },
+    { force: true },
+  );
+}
+
+/**
+ * Suspend portal users who are still ACTIVE but have no ACTIVE AD/Google links (dual-directory drift).
+ */
+export async function reconcilePortalSuspendWhenAllDirectoryLinksDisabled(
+  empId?: string,
+): Promise<number> {
+  const rows = empId
+    ? [{ emp_id: empId }]
+    : await query<{ emp_id: string }>(
+      `SELECT DISTINCT e.emp_id
+         FROM employees e
+        WHERE e.ilg_state IN ('ACTIVE', 'REACTIVATED')
+          AND EXISTS (
+            SELECT 1 FROM identity_links il
+             WHERE il.emp_id = e.emp_id
+               AND il.\`system\` IN ('AD', 'GOOGLE')
+               AND il.status != 'DELETED'
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM identity_links il
+             WHERE il.emp_id = e.emp_id
+               AND il.\`system\` IN ('AD', 'GOOGLE')
+               AND il.status = 'ACTIVE'
+          )`,
+      [],
+    );
+
+  let suspended = 0;
+  for (const row of rows) {
+    try {
+      if (await suspendPortalIfAllDirectoryLinksDisabled(row.emp_id)) suspended++;
+    } catch (err) {
+      logger.warn({ empId: row.emp_id, err }, 'reconcilePortalSuspendWhenAllDirectoryLinksDisabled failed');
+    }
+  }
+  if (suspended > 0) {
+    logger.info({ suspended }, 'Directory sync: portal suspended for users with all directory links disabled');
+  }
+  return suspended;
+}
+
 /** Suspend portal access when AD or Google marks a user disabled (sets ilg_state_since for 24h cleanup).
  *  @returns true when an FSM suspend was applied; false when skipped (already non-accessible or
  *  admin opted to keep portal active while another directory link is still ACTIVE). */
@@ -307,6 +382,7 @@ export async function applyDirectorySourceDisabled(
   source: 'AD' | 'GOOGLE',
   reason: string,
   evidenceExtra?: Record<string, unknown>,
+  options?: { force?: boolean },
 ): Promise<boolean> {
   const emp = await queryOne<{ emp_id: string; ilg_state: string }>(
     'SELECT emp_id, ilg_state FROM employees WHERE emp_id = ?',
@@ -320,7 +396,7 @@ export async function applyDirectorySourceDisabled(
   }
 
   // Dual-directory rollout: keep portal ACTIVE if another AD/Google link is still ACTIVE.
-  if (await shouldSkipSuspendBecauseActiveElsewhere(empId, source)) {
+  if (!options?.force && await shouldSkipSuspendBecauseActiveElsewhere(empId, source)) {
     logger.info(
       { empId, source, reason },
       'Directory disable: skip portal suspend — still ACTIVE in another directory (admin setting)',
@@ -364,6 +440,9 @@ async function shouldSkipSuspendBecauseActiveElsewhere(
       [],
     );
     if (!setting || !Number(setting.skip_suspend_if_active_elsewhere)) return false;
+
+    const { total, active } = await getDirectoryLinkStats(empId);
+    if (total > 0 && active === 0) return false;
 
     const other = await queryOne<{ c: number }>(
       `SELECT COUNT(*) AS c

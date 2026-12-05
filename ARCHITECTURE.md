@@ -1139,6 +1139,16 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### `fcfb4ba` — 2026-12-05 — Dual-directory: suspend when all links disabled; fix outbound re-enable
+
+**Why** — With “skip suspend if active elsewhere”, users disabled in both AD and Google could stay **ACTIVE** in the portal; outbound sync then **re-enabled** AD/Google accounts because portal state was still ACTIVE.
+
+**What changed:**
+
+- **`reconcilePortalSuspendWhenAllDirectoryLinksDisabled`** — after AD/Google inbound sync, suspend portal users who have no ACTIVE AD/Google links.
+- **Outbound AD/Google** — do not unsuspend/re-enable directory accounts when all identity links are DISABLED; reconcile portal suspend instead.
+- **AD auto-provision** — treat “Google-only” skip as **ACTIVE** Google links only (disabled Google link no longer blocks AD create).
+
 ### `5c3d0f0` — 2026-10-03 — Skip portal suspend when still active in another directory
 
 **Why** — During dual-directory rollout, many users are suspended in one directory (e.g. Google) but still active in another (e.g. AD). Auto-suspend was locking them out of the portal.

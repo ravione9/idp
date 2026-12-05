@@ -23,7 +23,14 @@ import {
   describeAdLdapMode,
   parseAndNormalizeAdConnectorConfig,
 } from './ad-ldap-connect.js';
-import { applyDirectorySourceDisabled, applyDirectorySourceEnabled, preserveIlgStateOnDirectoryImport } from './user-lifecycle.js';
+import {
+  allDirectoryLinksDisabled,
+  applyDirectorySourceDisabled,
+  applyDirectorySourceEnabled,
+  preserveIlgStateOnDirectoryImport,
+  reconcilePortalSuspendWhenAllDirectoryLinksDisabled,
+  suspendPortalIfAllDirectoryLinksDisabled,
+} from './user-lifecycle.js';
 import { updateConnectorRunProgress } from './connector-run-lifecycle.js';
 import { ILGState, isPortalAccessible } from '../fsm/states.js';
 import { v4 as uuidv4 } from 'uuid';
@@ -1335,6 +1342,8 @@ export async function processInboundAdUsers(
     }
   }
 
+  await reconcilePortalSuspendWhenAllDirectoryLinksDisabled();
+
   // Second pass: resolve `manager` DN -> manager's emp_id and write it.
   // Done after the first pass so a manager that appears later in the batch
   // is already inserted.
@@ -1945,7 +1954,7 @@ export async function runAdSync(
     const googleLinked = new Set(
       (await query<{ emp_id: string }>(
         `SELECT emp_id FROM identity_links
-          WHERE \`system\` = 'GOOGLE' AND status NOT IN ('DELETED')`,
+          WHERE \`system\` = 'GOOGLE' AND status = 'ACTIVE'`,
         [],
       )).map((r) => r.emp_id),
     );
@@ -2093,17 +2102,26 @@ export async function runAdSync(
             throw new Error(result.error ?? 'disable failed');
           }
         } else if (isActive && link && link.status === 'DISABLED') {
-          // Re-enable AD account
-          const result = await adapter.enable(link.external_id);
-          if (result.success) {
-            await execute(
-              `UPDATE identity_links SET status = 'ACTIVE' WHERE id = ?`,
-              [link.id],
-            );
-            logger.info({ empId: emp.emp_id, externalId: link.external_id }, 'AD sync: user re-enabled');
+          if (await allDirectoryLinksDisabled(emp.emp_id)) {
+            await suspendPortalIfAllDirectoryLinksDisabled(emp.emp_id);
+            outboundSkipped++;
             itemsSucceeded++;
+            logger.info(
+              { empId: emp.emp_id },
+              'AD sync: skipped outbound enable — all directory links disabled; portal suspended',
+            );
           } else {
-            throw new Error(result.error ?? 'enable failed');
+            const result = await adapter.enable(link.external_id);
+            if (result.success) {
+              await execute(
+                `UPDATE identity_links SET status = 'ACTIVE' WHERE id = ?`,
+                [link.id],
+              );
+              logger.info({ empId: emp.emp_id, externalId: link.external_id }, 'AD sync: user re-enabled');
+              itemsSucceeded++;
+            } else {
+              throw new Error(result.error ?? 'enable failed');
+            }
           }
         } else {
           // No action needed
@@ -2182,7 +2200,7 @@ export async function buildAdOutboundPlanForAgent(
   const googleLinked = new Set(
     (await query<{ emp_id: string }>(
       `SELECT emp_id FROM identity_links
-        WHERE \`system\` = 'GOOGLE' AND status NOT IN ('DELETED')`,
+        WHERE \`system\` = 'GOOGLE' AND status = 'ACTIVE'`,
       [],
     )).map((r) => r.emp_id),
   );
@@ -2239,15 +2257,27 @@ export async function buildAdOutboundPlanForAgent(
         externalId: link.external_id,
       });
     } else if (isActive && link && link.status === 'DISABLED') {
-      plan.push({
-        action: 'ENABLE',
-        empId: emp.emp_id,
-        fullName: emp.full_name,
-        emailCorp: emp.email_corp,
-        deptId: emp.dept_id,
-        role: emp.role,
-        externalId: link.external_id,
-      });
+      if (await allDirectoryLinksDisabled(emp.emp_id)) {
+        plan.push({
+          action: 'NOOP',
+          empId: emp.emp_id,
+          fullName: emp.full_name,
+          emailCorp: emp.email_corp,
+          deptId: emp.dept_id,
+          role: emp.role,
+          externalId: link.external_id,
+        });
+      } else {
+        plan.push({
+          action: 'ENABLE',
+          empId: emp.emp_id,
+          fullName: emp.full_name,
+          emailCorp: emp.email_corp,
+          deptId: emp.dept_id,
+          role: emp.role,
+          externalId: link.external_id,
+        });
+      }
     } else {
       plan.push({
         action: 'NOOP',
