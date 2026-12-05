@@ -875,6 +875,7 @@ Layout: a fixed dark **top primary nav** (workspace) + a **left sidebar** that s
 | `DYNAMIC_GROUP_RECONCILE_INTERVAL_MS` | optional | `300000` | Interval between dynamic group reconcile sweeps (minimum 60000) |
 | `DEPROVISION_AFTER_MINUTES` | no | — | Fallback when **`general_settings.deprovision_after_minutes`** is unavailable (boot / pre-migration). |
 | `DEPROVISION_AFTER_HOURS` | no | — | Legacy env fallback (hours → minutes). Used only if DB setting is unreadable. |
+| `USE_MULTIVERSE_PIPELINE` | no | unset | GitLab CI only: set to `true` on **Run pipeline** to use shared `multiverse-pipeline` includes; leave unset for repo-local `build-prod` / `deploy-prod`. |
 | `MFA_OTP_DEV_LOG` | no | — | Dev only fallback; prefer Admin GUI “Development mode” toggle |
 | `SMS_DEV_LOG` | no | — | Dev only fallback; prefer Admin GUI “SMS development log” |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_RP_NAME` | no | request hostname / `Lenskart IdP` | WebAuthn relying party |
@@ -938,6 +939,8 @@ Target topology is multi-replica API behind a load balancer with shared MySQL + 
 | SAML/OIDC signing keys | Inject `SAML_IDP_PRIVATE_KEY_PEM` + `SAML_IDP_CERT_PEM` from Vault (Agent Injector → process env on Multiverse; or External Secrets elsewhere); `ensureSamlKeys()` short-circuits; `ensureOidcKeys()` reuses SAML key when SAML is enabled |
 
 **Lenskart Multiverse (prod EKS):** Chart values from `multiverse-application-helm`; GitLab `deploy-prod` merges **`deploy/multiverse/values-overlay.yaml`** (pod DNS) on top. Full reference values: `deploy/multiverse/values-lk-multiverse-platform-eks.yaml`.
+
+**GitLab prod pipeline (`.gitlab-ci.yml`):** **Run pipeline** on `main` uses **local** manual `build-prod` / `deploy-prod` (Docker → ECR, Helm → EKS) unless CI variable **`USE_MULTIVERSE_PIPELINE=true`**, which loads `infra-platform/multiverse-pipeline` (requires read access to that project). MR / push-to-`main` only run `npm run build` verify jobs.
 
 **Production SAML key generation (K8s / Vault):** do **not** rely on in-pod `ensureSamlKeys()` auto-generation (3-year validity, per-replica risk). Generate once offline with **15-year** validity and load into Vault:
 
@@ -1141,6 +1144,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 ## 15. Change log
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
+
+### (pending) — 2026-12-05 — GitLab web pipeline without multiverse-pipeline access
+
+**Why** — Manual **Run pipeline** failed when `lk-it/idp` cannot read `infra-platform/multiverse-pipeline`.
+
+**What changed:** Includes gated on `USE_MULTIVERSE_PIPELINE=true`; default web path uses in-repo Docker/Helm `build-prod` / `deploy-prod` jobs.
 
 ### `065905d` — 2026-12-05 — General Settings: auto-deprovision grace (minutes)
 
