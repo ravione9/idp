@@ -11,7 +11,14 @@ import type { admin_directory_v1 } from 'googleapis';
 import { google } from 'googleapis';
 import { query, queryOne, execute } from '../db/connection.js';
 import logger from '../utils/logger.js';
-import { applyDirectorySourceDisabled, applyDirectorySourceEnabled, preserveIlgStateOnDirectoryImport } from './user-lifecycle.js';
+import {
+  allDirectoryLinksDisabled,
+  applyDirectorySourceDisabled,
+  applyDirectorySourceEnabled,
+  preserveIlgStateOnDirectoryImport,
+  reconcilePortalSuspendWhenAllDirectoryLinksDisabled,
+  suspendPortalIfAllDirectoryLinksDisabled,
+} from './user-lifecycle.js';
 import { ILGState } from '../fsm/states.js';
 import { v4 as uuidv4 } from 'uuid';
 import {
@@ -509,6 +516,8 @@ async function importGoogleDirectoryUsers(
   if (opts.onUserResults) {
     await opts.onUserResults(userResults, false, { processed, succeeded, failed });
   }
+
+  await reconcilePortalSuspendWhenAllDirectoryLinksDisabled();
 
   return {
     found: googleUsers.length,
@@ -1063,18 +1072,28 @@ export async function runGoogleSync(
             logger.info({ empId: emp.emp_id, externalId: link.external_id }, 'Google sync: user suspended');
             itemsSucceeded++;
           } else if (isActive && link && link.status === 'DISABLED') {
-            await directory.users.update({
-              userKey:     link.external_id,
-              requestBody: { suspended: false },
-            });
+            if (await allDirectoryLinksDisabled(emp.emp_id)) {
+              await suspendPortalIfAllDirectoryLinksDisabled(emp.emp_id);
+              outboundSkipped++;
+              itemsSucceeded++;
+              logger.info(
+                { empId: emp.emp_id },
+                'Google sync: skipped outbound unsuspend — all directory links disabled; portal suspended',
+              );
+            } else {
+              await directory.users.update({
+                userKey:     link.external_id,
+                requestBody: { suspended: false },
+              });
 
-            await execute(
-              `UPDATE identity_links SET status = 'ACTIVE', last_synced_at = UTC_TIMESTAMP() WHERE id = ?`,
-              [link.id],
-            );
+              await execute(
+                `UPDATE identity_links SET status = 'ACTIVE', last_synced_at = UTC_TIMESTAMP() WHERE id = ?`,
+                [link.id],
+              );
 
-            logger.info({ empId: emp.emp_id, externalId: link.external_id }, 'Google sync: user re-enabled');
-            itemsSucceeded++;
+              logger.info({ empId: emp.emp_id, externalId: link.external_id }, 'Google sync: user re-enabled');
+              itemsSucceeded++;
+            }
           } else {
             itemsSucceeded++;
           }
