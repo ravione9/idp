@@ -734,6 +734,7 @@ To add a new migration:
 | `GET` | `/api/iga/connectors/:id/runs/:runId/export` | CSV export of per-user sync results (OK / FAILED) for a run |
 | `POST` | `/api/iga/connectors/:id/sync` | Trigger sync / outbound provision (AD, LDAP, GOOGLE, GOOGLE_WORKSPACE); body `{ runType: 'FULL_SYNC' \| 'INCREMENTAL' }` |
 | `POST` | `/api/admin/users/:empId/resync-directory` | Re-read one employee from **AD + Google Workspace**; applies portal suspend when the source account is disabled/suspended; deprovisions when no configured directory still holds the account (body `{ allowRemoval: false }` to probe only) |
+| `POST` | `/api/admin/users/reconcile-directory-suspend` | Suspend portal users who are still `ACTIVE`/`REACTIVATED` but have no `ACTIVE` AD/Google identity links (optional body `{ empId }` for one user). Runs after directory sync; use to clear dual-directory drift. |
 | `POST` | `/api/iga/connectors/:id/harvest-entitlements` | Harvest directory groups into IGA `entitlements` catalog (OIG-style) |
 | `GET` | `/api/iga/entitlements[?appId=…]` | Entitlement catalog (any authenticated user — Request Access) |
 | `GET` | `/api/iga/entitlements/me` | My current entitlements |
@@ -1069,7 +1070,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 - ✅ **Google Workspace Sync** — `src/services/google-sync.ts` + `src/services/google-directory-config.ts`: inbound import **skips suspended Google accounts** (same rules as AD); outbound provision via Admin SDK; connector `config_json` supports **sync scope** (`syncOrgUnits`, `syncGroups`, `syncUsers`, `includeSubOrgUnits`, `provisionOrgUnit`) — blank OU/user scope syncs the full directory; non-empty filters combine with AND logic; blank/`*` **Sync Groups** auto-mirrors all Workspace groups into `groups` / `group_members` (paginated Admin SDK; requires `admin.directory.group.readonly` domain-wide delegation)
 - ✅ **Connector sync scheduler** — `src/services/connector-sync-scheduler.ts` ticks every 60s (Redis `withSchedLock('connector-sync', …)`); reads each connector's `sync_schedule` (`every:15m`, `every:1h`, custom interval, or 5-field cron) and triggers `POST`-equivalent sync when due for `CONNECTED`/`ACTIVE` connectors; Directory Sync UI exposes presets + custom interval/cron
 - ✅ **Password Writeback** — `src/services/password-writeback.ts` writes password changes to AD (unicodePwd/LDAP) and Google (Admin SDK); auto-links AD/Google identity by corporate email before writeback when connectors are active; AD writeback auto-retries StartTLS/LDAPS when the connector uses plain LDAP; wired into admin reset and `PUT /api/me/password`; logs to `password_writeback_log`
-- ✅ **User Lifecycle** — `src/services/user-lifecycle.ts` + `src/api/admin-lifecycle.ts`: `POST /api/admin/users/:empId/suspend|unsuspend|terminate|deprovision-applications` — admin suspend sets `SUSPENDED_HR` (hidden from directory, login blocked); revokes sessions (DB + Redis), enqueues DISABLE/ENABLE outbox ops to AD + Google, records `lifecycle_events`; `deprovision-applications` retries SCIM deactivate for suspended users; **`POST /api/admin/users/bulk-enable-by-email`** + Directory Sync → **Enable users** tab reactivates existing users by corporate email (no create); FSM allows `DEPROVISIONED → REACTIVATED` for admin restore; optional **`skip_suspend_if_active_elsewhere`** (General / Sync Settings) skips auto portal suspend when another AD/Google link remains ACTIVE
+- ✅ **User Lifecycle** — `src/services/user-lifecycle.ts` + `src/api/admin-lifecycle.ts`: `POST /api/admin/users/:empId/suspend|unsuspend|terminate|deprovision-applications`; **`POST /api/admin/users/reconcile-directory-suspend`** for directory drift cleanup — admin suspend sets `SUSPENDED_HR` (hidden from directory, login blocked); revokes sessions (DB + Redis), enqueues DISABLE/ENABLE outbox ops to AD + Google, records `lifecycle_events`; `deprovision-applications` retries SCIM deactivate for suspended users; **`POST /api/admin/users/bulk-enable-by-email`** + Directory Sync → **Enable users** tab reactivates existing users by corporate email (no create); FSM allows `DEPROVISIONED → REACTIVATED` for admin restore; optional **`skip_suspend_if_active_elsewhere`** (General / Sync Settings) skips auto portal suspend when another AD/Google link remains ACTIVE
 - ✅ **Access review campaign generator** — `POST /api/iga/access-reviews` + `POST /api/iga/access-reviews/:id/items/:itemId/decision` in `src/services/access-review.ts` (scopes: ALL_USERS, APP_SPECIFIC, HIGH_RISK; auto-closes campaign when all items reviewed; REVOKE triggers user_entitlement revocation)
 - ✅ **SoD evaluator** — `src/services/sod-evaluator.ts` runs on every entitlement grant; populates `sod_violations`; full-scan available
 - ✅ **Notification dispatcher** — `src/services/notification.ts` dispatches EMAIL (nodemailer), SLACK (webhook), TEAMS, IN_APP; called by access-request, lifecycle, and review workflows
@@ -1138,6 +1139,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 ## 15. Change log
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
+
+### (pending) — 2026-12-05 — Harden directory suspend reconcile and deprovision path
+
+**Why** — Users could stay **ACTIVE** with all AD/Google links **DISABLED** (outbound AD re-linked as ACTIVE, reconcile only after inbound). **Auto-deprovision** never runs until `SUSPENDED_AUTO` + 24h.
+
+**What changed:** Reconcile after AD/Google **outbound**; outbound AD link status from `userAccountControl`; AD inbound keeps identity link status on unchanged profiles; block portal unsuspend when all links disabled; **`POST /api/admin/users/reconcile-directory-suspend`** (optional `empId`).
 
 ### `ea82e4d` — 2026-12-05 — Single-user directory resync: reconcile portal suspend
 

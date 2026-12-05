@@ -1108,6 +1108,14 @@ export async function runGoogleSync(
       if (outboundSkipped > 0) {
         logger.info({ connectorId, runId, outboundSkipped }, 'Google sync outbound: skipped employees outside sync scope');
       }
+
+      const reconciled = await reconcilePortalSuspendWhenAllDirectoryLinksDisabled();
+      if (reconciled > 0) {
+        logger.info(
+          { connectorId, runId, reconciled },
+          'Google sync outbound: portal suspended for users with all directory links disabled',
+        );
+      }
     }
   } catch (fatalErr) {
     logger.error({ connectorId, runId, err: fatalErr }, 'Google sync: fatal error');
