@@ -131,6 +131,9 @@ const createSchema = z.object({
   catalog_slug: z.string().max(80).optional(),
   category: z.string().max(50).optional(),
   portal_launch_url: z.string().url().optional(),
+  releaseGroups: z.boolean().optional(),
+  groupsClaimName: z.string().min(1).max(120).optional(),
+  groupsValueFormat: z.enum(['NAME', 'EXTERNAL_ID']).optional(),
 });
 
 const updateSchema = z.object({
@@ -146,7 +149,24 @@ const updateSchema = z.object({
   require_pkce: z.boolean().optional(),
   active: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
   portal_launch_url: z.string().url().optional(),
+  releaseGroups: z.boolean().optional(),
+  groupsClaimName: z.string().min(1).max(120).optional(),
+  groupsValueFormat: z.enum(['NAME', 'EXTERNAL_ID']).optional(),
 });
+
+function ensureGroupsScope(scopes: string[], releaseGroups: boolean | undefined): string[] {
+  if (!releaseGroups) return scopes;
+  if (scopes.includes('groups')) return scopes;
+  return [...scopes, 'groups'];
+}
+
+function mapOidcGroupReleaseFields(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    release_groups: Number(row['release_groups'] ?? 0) === 1,
+    groups_claim_name: (row['groups_claim_name'] as string | undefined) ?? 'groups',
+    groups_value_format: (row['groups_value_format'] as string | undefined) ?? 'NAME',
+  };
+}
 
 // GET /
 router.get('/', asyncHandler(async (_req: Request, res: Response) => {
@@ -162,15 +182,18 @@ router.get('/', asyncHandler(async (_req: Request, res: Response) => {
   const pkceCol = cols.has('require_pkce') ? 'require_pkce' : '1 AS require_pkce';
 
   const appCol = cols.has('app_id') ? ', app_id' : '';
+  const releaseCol = cols.has('release_groups')
+    ? ', release_groups, groups_claim_name, groups_value_format'
+    : '';
   const rows = await query<Record<string, unknown>>(
     `SELECT id, client_id, ${nameCol}, redirect_uris, scopes, grant_types, response_types,
-            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${appCol}
+            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${appCol}${releaseCol}
      FROM oidc_clients ORDER BY ${cols.has('name') ? 'name' : 'client_id'}`,
     [],
   );
   const enriched = await Promise.all(rows.map(async (row) => {
     const appId = cols.has('app_id') ? (row['app_id'] as string | null) : null;
-    let next: Record<string, unknown> = { ...row, icon_url: null, has_icon_upload: 0 };
+    let next: Record<string, unknown> = { ...row, ...mapOidcGroupReleaseFields(row), icon_url: null, has_icon_upload: 0 };
     if (appId) {
       const icon = await queryOne<{ icon_url: string | null; has_icon_upload: number }>(
         `SELECT icon_url, CASE WHEN icon_data IS NOT NULL THEN 1 ELSE 0 END AS has_icon_upload
@@ -201,9 +224,12 @@ router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
   const pkceCol = cols.has('require_pkce') ? 'require_pkce' : '1 AS require_pkce';
 
   const appCol = cols.has('app_id') ? ', app_id' : '';
+  const releaseCol = cols.has('release_groups')
+    ? ', release_groups, groups_claim_name, groups_value_format'
+    : '';
   const row = await queryOne<Record<string, unknown>>(
     `SELECT id, client_id, ${nameCol}, redirect_uris, scopes, grant_types, response_types,
-            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${appCol}
+            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${appCol}${releaseCol}
      FROM oidc_clients WHERE id = ?`,
     [req.params['id']],
   );
@@ -224,6 +250,7 @@ router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
     row['icon_url'] = null;
     row['has_icon_upload'] = 0;
   }
+  Object.assign(row, mapOidcGroupReleaseFields(row));
   res.json(await enrichOidcRowWithScim(row));
 }));
 
@@ -251,6 +278,7 @@ router.post('/', asyncHandler(async (req: Request, res: Response) => {
   const hash = await bcrypt.hash(secret, 10);
 
   const redirectJson = JSON.stringify(d.redirect_uris);
+  d.scopes = ensureGroupsScope(d.scopes, d.releaseGroups);
   const scopesJson = JSON.stringify(d.scopes);
   const grantsJson = JSON.stringify(d.grant_types);
   const responseJson = JSON.stringify(d.response_types);
@@ -279,14 +307,21 @@ router.post('/', asyncHandler(async (req: Request, res: Response) => {
     const extraParams: unknown[] = [];
     if (existCols.has('client_type')) extraParams.push(d.client_type);
     if (existCols.has('require_pkce')) extraParams.push(d.require_pkce ? 1 : 0);
+    const releaseCol = existCols.has('release_groups')
+      ? ', release_groups, groups_claim_name, groups_value_format'
+      : '';
+    const releaseVal = existCols.has('release_groups') ? ', ?, ?, ?' : '';
+    const releaseParams: unknown[] = existCols.has('release_groups')
+      ? [d.releaseGroups ? 1 : 0, d.groupsClaimName?.trim() || 'groups', d.groupsValueFormat ?? 'NAME']
+      : [];
 
     await execute(
       `INSERT INTO oidc_clients
          (id, client_id, client_secret_hash, name, redirect_uris, scopes,
-          grant_types, response_types, token_endpoint_auth_method, active${typeCol}${pkceCol}${appCol})
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1${typeVal}${pkceVal}${appVal})`,
+          grant_types, response_types, token_endpoint_auth_method, active${typeCol}${pkceCol}${releaseCol}${appCol})
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1${typeVal}${pkceVal}${releaseVal}${appVal})`,
       [id, clientId, hash, d.name, redirectJson, scopesJson, grantsJson, responseJson,
-       d.token_endpoint_auth_method, ...extraParams, ...appParam],
+       d.token_endpoint_auth_method, ...extraParams, ...releaseParams, ...appParam],
     );
   } else if (existCols.has('token_endpoint_auth') && existCols.has('response_types')) {
     await execute(
@@ -359,12 +394,38 @@ router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
     vals.push(JSON.stringify(d.redirect_uris));
   }
   if (d.scopes !== undefined) {
-    if (!d.scopes.includes('openid')) {
+    const scopes = ensureGroupsScope(d.scopes, d.releaseGroups);
+    if (!scopes.includes('openid')) {
       res.status(400).json({ error: 'scopes must include openid' });
       return;
     }
     sets.push('scopes = ?');
-    vals.push(JSON.stringify(d.scopes));
+    vals.push(JSON.stringify(scopes));
+  } else if (d.releaseGroups === true && cols.has('release_groups')) {
+    const row = await queryOne<{ scopes: unknown }>(
+      `SELECT scopes FROM oidc_clients WHERE id = ?`,
+      [req.params['id']],
+    );
+    const current = typeof row?.scopes === 'string'
+      ? (JSON.parse(row.scopes) as string[])
+      : Array.isArray(row?.scopes)
+        ? row.scopes.map(String)
+        : ['openid', 'email', 'profile'];
+    const scopes = ensureGroupsScope(current, true);
+    sets.push('scopes = ?');
+    vals.push(JSON.stringify(scopes));
+  }
+  if (d.releaseGroups !== undefined && cols.has('release_groups')) {
+    sets.push('release_groups = ?');
+    vals.push(d.releaseGroups ? 1 : 0);
+  }
+  if (d.groupsClaimName !== undefined && cols.has('groups_claim_name')) {
+    sets.push('groups_claim_name = ?');
+    vals.push(d.groupsClaimName.trim() || 'groups');
+  }
+  if (d.groupsValueFormat !== undefined && cols.has('groups_value_format')) {
+    sets.push('groups_value_format = ?');
+    vals.push(d.groupsValueFormat);
   }
   if (d.grant_types !== undefined) {
     sets.push('grant_types = ?');

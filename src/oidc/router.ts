@@ -32,6 +32,7 @@ import {
   intersectScopes,
   isRedirectUriAllowed,
   verifyClientSecret,
+  oidcClientGroupReleaseSettings,
   type OidcClient,
 } from './clients.js';
 import { loadUserClaims } from './claims.js';
@@ -201,11 +202,11 @@ router.get('/.well-known/openid-configuration', (req: Request, res: Response) =>
       'client_secret_basic',
       'client_secret_post',
     ],
-    scopes_supported: ['openid', 'email', 'profile', 'offline_access'],
+    scopes_supported: ['openid', 'email', 'profile', 'groups', 'offline_access'],
     claims_supported: [
       'sub', 'iss', 'aud', 'exp', 'iat', 'auth_time', 'nonce',
       'email', 'email_verified', 'name', 'preferred_username',
-      'given_name', 'family_name', 'emp_id', 'role',
+      'given_name', 'family_name', 'emp_id', 'role', 'groups',
     ],
     // IDP-02 — RFC 9700 deprecates plain PKCE; S256 only.
     code_challenge_methods_supported: ['S256'],
@@ -258,7 +259,7 @@ async function completeAuthorize(
     }
   }
 
-  const claims = await loadUserClaims(empId, scopes);
+  const claims = await loadUserClaims(empId, scopes, oidcClientGroupReleaseSettings(client));
   if (!claims) {
     oauthErrorRedirect(res, params.redirect_uri, 'access_denied', 'User is not eligible for SSO', params.state);
     return;
@@ -557,7 +558,8 @@ router.post('/oauth/token', asyncHandler(async (req: Request, res: Response) => 
 
     const scope = stored.scope ?? 'openid';
     const scopes = scope.split(/\s+/).filter(Boolean);
-    const claims = await loadUserClaims(stored.empId, scopes);
+    const groupRelease = oidcClientGroupReleaseSettings(client);
+    const claims = await loadUserClaims(stored.empId, scopes, groupRelease);
     if (!claims) {
       tokenError(res, 400, 'invalid_grant', 'User is no longer eligible');
       return;
@@ -617,7 +619,8 @@ router.post('/oauth/token', asyncHandler(async (req: Request, res: Response) => 
 
     const scope = stored.scope ?? 'openid';
     const scopes = scope.split(/\s+/).filter(Boolean);
-    const claims = await loadUserClaims(stored.empId, scopes);
+    const groupRelease = oidcClientGroupReleaseSettings(client);
+    const claims = await loadUserClaims(stored.empId, scopes, groupRelease);
     if (!claims) {
       tokenError(res, 400, 'invalid_grant', 'User is no longer eligible');
       return;
@@ -688,7 +691,14 @@ async function handleUserInfo(req: Request, res: Response): Promise<void> {
 
     const empId = String(payload.sub ?? '');
     const scope = typeof payload['scope'] === 'string' ? payload['scope'] : 'openid email profile';
-    const claims = await loadUserClaims(empId, scope.split(/\s+/));
+    const aud = payload.aud;
+    const clientId = Array.isArray(aud) ? String(aud[0] ?? '') : String(aud ?? '');
+    let groupRelease = null;
+    if (clientId) {
+      const oidcClient = await getOidcClientByClientId(clientId);
+      if (oidcClient) groupRelease = oidcClientGroupReleaseSettings(oidcClient);
+    }
+    const claims = await loadUserClaims(empId, scope.split(/\s+/), groupRelease);
     if (!claims) {
       res.status(401).json({ error: 'invalid_token', error_description: 'Subject not found' });
       return;

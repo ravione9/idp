@@ -4,6 +4,7 @@
 
 import { query, queryOne } from '../db/connection.js';
 import type { EntitlementRule, EmployeeSamlContext, SamlServiceProviderRow } from './types.js';
+import { normalizeGroupReleaseName, parseGroupsValueFormat } from '../services/idp-group-release.js';
 
 function parseJson<T>(raw: unknown): T | null {
   if (raw === null || raw === undefined) return null;
@@ -39,6 +40,9 @@ function mapRow(row: Record<string, unknown>): SamlServiceProviderRow {
     sign_response:      asBool(row['sign_response'], true),
     nameid_attribute:   (row['nameid_attribute'] as string | null) ?? null,
     merge_default_attrs: asBool(row['merge_default_attrs'], true),
+    release_groups:     asBool(row['release_groups'], false),
+    groups_attribute_name: normalizeGroupReleaseName(row['groups_attribute_name'], 'groups'),
+    groups_value_format: parseGroupsValueFormat(row['groups_value_format']),
     entitlement_rule:   parseJson<EntitlementRule>(row['entitlement_rule']),
     icon_url:           (row['icon_url'] as string | null) ?? null,
     sort_order:         Number(row['sort_order']),
@@ -49,7 +53,8 @@ function mapRow(row: Record<string, unknown>): SamlServiceProviderRow {
 const SP_SELECT = `
   SELECT id, name, slug, entity_id, acs_url, slo_url, default_relay_state, nameid_format,
          attribute_map, sign_assertions, sign_response, nameid_attribute,
-         merge_default_attrs, entitlement_rule, icon_url, sort_order, active
+         merge_default_attrs, release_groups, groups_attribute_name, groups_value_format,
+         entitlement_rule, icon_url, sort_order, active
     FROM saml_service_providers`;
 
 export async function getActiveServiceProviders(): Promise<SamlServiceProviderRow[]> {

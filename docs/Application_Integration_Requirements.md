@@ -73,8 +73,11 @@ When default attribute merge is on, assertions commonly include:
 | `employeeId` | Employee ID |
 | `department` / `title` | Directory fields |
 | `objectGUID` | AD object GUID (needs AD sync) |
+| `groups` (optional, multi-valued) | IdP **identity** group membership — enable per SAML app in Admin; default attribute name `groups`; values are group **name** or directory **external_id** |
 
 IdP admins can remap attributes to match your vendor’s exact names (e.g. Autodesk requires case-sensitive `firstName`, `lastName`, `email`, `objectGUID`).
+
+**Group-based RBAC in your app:** map each released group string to an in-app role on login. Application Access Policy still controls **who may launch** SSO; released groups control **authorization inside** the app.
 
 ### 2.5 Optional fields you may provide
 
@@ -212,10 +215,11 @@ Lenskart IdP is the **OpenID Provider**. Your app is the **Relying Party (RP)**.
 | `name` / `given_name` / `family_name` | Display / name parts |
 | `preferred_username` | Usually email local-part |
 | `emp_id` / `role` | Lenskart-specific |
+| `groups` (optional, string array) | IdP identity group membership — enable per OIDC client in Admin; claim name defaults to `groups` |
 
 Token lifetimes (approximate): authorization code ~10 min; access/ID token ~1 hour; refresh ~30 days (when issued).
 
-**Note:** There is no standard `groups` claim/scope in the current OP discovery set. Use Application Access Policy on the IdP for who may launch the app.
+When group release is enabled on the client, request scope `openid` (and usually `profile` / `email`). The `groups` scope is added automatically in Admin. Map released groups to in-app roles on your side; Application Access Policy still gates who may sign in.
 
 ### 4.5 Access & MFA
 

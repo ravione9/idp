@@ -24,6 +24,11 @@ export interface SamlServiceProviderRow {
   nameid_attribute: string | null;
   /** When true, merge DEFAULT_ATTRIBUTE_MAP under the SP attribute_map (default true). */
   merge_default_attrs: boolean;
+  /** When true, emit IdP identity group membership as a multi-valued SAML attribute. */
+  release_groups: boolean;
+  /** SAML Attribute Name for group list (default `groups`). */
+  groups_attribute_name: string;
+  groups_value_format: 'NAME' | 'EXTERNAL_ID';
   entitlement_rule: EntitlementRule | null;
   icon_url:        string | null;
   sort_order:      number;
