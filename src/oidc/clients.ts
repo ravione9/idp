@@ -3,6 +3,11 @@
  */
 import bcrypt from 'bcryptjs';
 import { query, queryOne } from '../db/connection.js';
+import {
+  type GroupReleaseSettings,
+  normalizeGroupReleaseName,
+  parseGroupsValueFormat,
+} from '../services/idp-group-release.js';
 
 export interface OidcClient {
   id: string;
@@ -17,6 +22,18 @@ export interface OidcClient {
   tokenEndpointAuthMethod: string;
   requirePkce: boolean;
   active: boolean;
+  releaseGroups: boolean;
+  groupsClaimName: string;
+  groupsValueFormat: 'NAME' | 'EXTERNAL_ID';
+}
+
+export function oidcClientGroupReleaseSettings(client: OidcClient): GroupReleaseSettings | null {
+  if (!client.releaseGroups) return null;
+  return {
+    releaseGroups: true,
+    attributeOrClaimName: client.groupsClaimName,
+    valueFormat: client.groupsValueFormat,
+  };
 }
 
 function parseJsonArray(raw: unknown): string[] {
@@ -55,6 +72,9 @@ export async function getOidcClientByClientId(clientId: string): Promise<OidcCli
   const pkceExpr = cols.has('require_pkce')
     ? 'require_pkce'
     : '1 AS require_pkce';
+  const releaseExpr = cols.has('release_groups')
+    ? 'release_groups, groups_claim_name, groups_value_format'
+    : '0 AS release_groups, \'groups\' AS groups_claim_name, \'NAME\' AS groups_value_format';
 
   const row = await queryOne<{
     id: string;
@@ -69,10 +89,13 @@ export async function getOidcClientByClientId(clientId: string): Promise<OidcCli
     token_endpoint_auth_method: string;
     require_pkce: number | boolean;
     active: number | boolean;
+    release_groups: number | boolean;
+    groups_claim_name: string;
+    groups_value_format: string;
   }>(
     `SELECT id, client_id, client_secret_hash, ${nameExpr}, ${typeExpr},
             redirect_uris, grant_types, response_types, scopes,
-            ${authExpr}, ${pkceExpr}, active
+            ${authExpr}, ${pkceExpr}, active, ${releaseExpr}
        FROM oidc_clients
       WHERE client_id = ?`,
     [clientId],
@@ -93,6 +116,9 @@ export async function getOidcClientByClientId(clientId: string): Promise<OidcCli
     tokenEndpointAuthMethod: row.token_endpoint_auth_method || 'client_secret_basic',
     requirePkce: row.require_pkce === true || row.require_pkce === 1 || row.require_pkce === undefined,
     active: true,
+    releaseGroups: row.release_groups === true || row.release_groups === 1,
+    groupsClaimName: normalizeGroupReleaseName(row.groups_claim_name, 'groups'),
+    groupsValueFormat: parseGroupsValueFormat(row.groups_value_format),
   };
 }
 

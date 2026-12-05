@@ -173,6 +173,15 @@ export async function consumeRefreshToken(token: string): Promise<{
   };
 }
 
+function oidcClaimFieldsForJwt(claims: UserClaims): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(claims)) {
+    if (key === 'sub' || val === undefined) continue;
+    out[key] = val;
+  }
+  return out;
+}
+
 export async function mintAccessToken(params: {
   issuer: string;
   clientId: string;
@@ -180,14 +189,12 @@ export async function mintAccessToken(params: {
   scope: string;
 }): Promise<{ accessToken: string; expiresIn: number }> {
   const now = Math.floor(Date.now() / 1000);
-  const accessToken = await new SignJWT({
+  const accessBody: Record<string, unknown> = {
     scope: params.scope,
-    email: params.claims.email,
-    name: params.claims.name,
-    emp_id: params.claims.emp_id,
-    role: params.claims.role,
     token_use: 'access',
-  })
+    ...oidcClaimFieldsForJwt(params.claims),
+  };
+  const accessToken = await new SignJWT(accessBody)
     .setProtectedHeader({ alg: 'RS256', kid: getOidcKeyId(), typ: 'JWT' })
     .setIssuer(params.issuer)
     .setAudience(params.clientId)
@@ -209,14 +216,7 @@ export async function mintIdToken(params: {
 }): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const payload: Record<string, unknown> = {
-    email: params.claims.email,
-    email_verified: params.claims.email_verified,
-    name: params.claims.name,
-    preferred_username: params.claims.preferred_username,
-    given_name: params.claims.given_name,
-    family_name: params.claims.family_name,
-    emp_id: params.claims.emp_id,
-    role: params.claims.role,
+    ...oidcClaimFieldsForJwt(params.claims),
   };
   if (params.nonce) payload['nonce'] = params.nonce;
   if (params.authTime) payload['auth_time'] = params.authTime;

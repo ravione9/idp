@@ -2,6 +2,11 @@
  * OIDC claims from the employee directory.
  */
 import { queryOne } from '../db/connection.js';
+import {
+  type GroupReleaseSettings,
+  loadIdentityGroupValuesForEmployee,
+  shouldReleaseGroupsInOidc,
+} from '../services/idp-group-release.js';
 
 export interface UserClaims {
   sub: string;
@@ -13,9 +18,14 @@ export interface UserClaims {
   family_name?: string;
   emp_id?: string;
   role?: string;
+  groups?: string[];
 }
 
-export async function loadUserClaims(empId: string, scopes: string[]): Promise<UserClaims | null> {
+export async function loadUserClaims(
+  empId: string,
+  scopes: string[],
+  groupRelease?: GroupReleaseSettings | null,
+): Promise<UserClaims | null> {
   const emp = await queryOne<{
     emp_id: string;
     full_name: string;
@@ -48,6 +58,18 @@ export async function loadUserClaims(empId: string, scopes: string[]): Promise<U
     if (parts[0]) claims.given_name = parts[0];
     if (parts.length > 1) claims.family_name = parts.slice(1).join(' ');
     if (emp.role) claims.role = emp.role;
+  }
+
+  if (shouldReleaseGroupsInOidc(groupRelease, scopes)) {
+    const claimName = groupRelease!.attributeOrClaimName;
+    const values = await loadIdentityGroupValuesForEmployee(empId, groupRelease!.valueFormat);
+    if (values.length > 0) {
+      if (claimName === 'groups') {
+        claims.groups = values;
+      } else {
+        Object.assign(claims, { [claimName]: values });
+      }
+    }
   }
 
   return claims;

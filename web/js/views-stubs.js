@@ -3801,6 +3801,32 @@ export async function viewOidcApps(content, opts = {}) {
           <textarea class="form-textarea" id="e-uris" rows="4">${esc(uris)}</textarea></div>
         <div class="form-group"><label class="form-label">Scopes</label>
           <input class="form-input" id="e-scopes" value="${esc(scopes || 'openid email profile')}"></div>
+        <div class="form-group span2" style="padding-top:0.75rem;border-top:1px solid var(--border)">
+          <label class="mfa-toggle-row" style="display:flex;gap:0.55rem;align-items:flex-start;cursor:pointer;margin:0 0 0.75rem">
+            <input type="checkbox" id="e-release-groups" ${c.release_groups ? 'checked' : ''} style="margin-top:0.2rem">
+            <span>
+              <strong>Release identity groups in OIDC tokens</strong>
+              <span class="muted" style="display:block;font-size:0.78rem;font-weight:400;margin-top:0.2rem">
+                Adds a <code>groups</code> array claim to the ID token, access token, and UserInfo (when enabled on this client).
+              </span>
+            </span>
+          </label>
+          <div id="e-groups-fields" ${c.release_groups ? '' : 'hidden'}>
+            <div class="form-2col">
+              <div class="form-group">
+                <label class="form-label">Groups claim name</label>
+                <input class="form-input" id="e-groups-claim" value="${esc(c.groups_claim_name || 'groups')}" placeholder="groups">
+              </div>
+              <div class="form-group">
+                <label class="form-label">Group value format</label>
+                <select class="form-select" id="e-groups-fmt">
+                  <option value="NAME" ${String(c.groups_value_format || 'NAME').toUpperCase() === 'NAME' ? 'selected' : ''}>Group name</option>
+                  <option value="EXTERNAL_ID" ${String(c.groups_value_format || '').toUpperCase() === 'EXTERNAL_ID' ? 'selected' : ''}>Directory external ID (fallback: name)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="form-group"><label class="form-label">Grant types</label>
           <label class="form-check-row"><input type="checkbox" id="e-g-code" ${grants.includes('authorization_code') ? 'checked' : ''}> authorization_code</label>
           <label class="form-check-row"><input type="checkbox" id="e-g-refresh" ${grants.includes('refresh_token') ? 'checked' : ''}> refresh_token</label>
@@ -3817,6 +3843,11 @@ export async function viewOidcApps(content, opts = {}) {
         <button class="btn btn-primary" id="e-save">Save</button>
       </div>
     </div>`);
+    const groupsCb = bd.querySelector('#e-release-groups');
+    const groupsFields = bd.querySelector('#e-groups-fields');
+    groupsCb?.addEventListener('change', () => {
+      if (groupsFields) groupsFields.hidden = !groupsCb.checked;
+    });
     bd.querySelector('#e-cancel').addEventListener('click', () => bd.remove());
     bd.querySelector('#e-save').addEventListener('click', async () => {
       const errEl = bd.querySelector('#e-err');
@@ -3828,6 +3859,8 @@ export async function viewOidcApps(content, opts = {}) {
       if (bd.querySelector('#e-g-refresh').checked) grant_types.push('refresh_token');
       if (!redirect_uris.length) { errEl.innerHTML = `<div class="alert alert-error">At least one redirect URI is required.</div>`; return; }
       if (!scopesArr.includes('openid')) { errEl.innerHTML = `<div class="alert alert-error">Scopes must include openid.</div>`; return; }
+      const releaseGroups = !!bd.querySelector('#e-release-groups')?.checked;
+      if (releaseGroups && !scopesArr.includes('groups')) scopesArr.push('groups');
       try {
         await api.updateOidcClient(c.id, {
           name: bd.querySelector('#e-name').value.trim(),
@@ -3835,6 +3868,9 @@ export async function viewOidcApps(content, opts = {}) {
           scopes: scopesArr,
           grant_types,
           active: Number(bd.querySelector('#e-active').value),
+          releaseGroups,
+          groupsClaimName: bd.querySelector('#e-groups-claim')?.value?.trim() || 'groups',
+          groupsValueFormat: bd.querySelector('#e-groups-fmt')?.value || 'NAME',
         });
         bd.remove();
         if (onDone) onDone();

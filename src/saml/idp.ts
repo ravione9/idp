@@ -9,6 +9,10 @@ import { config, isSamlEnabled } from '../config.js';
 import logger from '../utils/logger.js';
 import type { EmployeeSamlContext, SamlServiceProviderRow } from './types.js';
 import { DEFAULT_ATTRIBUTE_MAP, SAML_MAPPABLE_FIELD_SET } from './types.js';
+import { loadIdentityGroupValuesForEmployee } from '../services/idp-group-release.js';
+
+/** Scalar or multi-valued SAML assertion attributes. */
+export type SamlAssertionAttributes = Record<string, string | string[]>;
 
 // Relax XML schema validation (SP metadata varies widely across vendors)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -160,14 +164,14 @@ function buildSp(sp: SamlServiceProviderRow): saml.ServiceProviderInstance {
   });
 }
 
-function buildUserInfo(emp: EmployeeSamlContext, sp: SamlServiceProviderRow): {
+async function buildUserInfo(emp: EmployeeSamlContext, sp: SamlServiceProviderRow): Promise<{
   email: string;
-  attributes: Record<string, string>;
-} {
+  attributes: SamlAssertionAttributes;
+}> {
   const map: Record<string, string> = sp.merge_default_attrs !== false
     ? { ...DEFAULT_ATTRIBUTE_MAP, ...(sp.attribute_map ?? {}) }
     : { ...(sp.attribute_map ?? {}) };
-  const attributes: Record<string, string> = {};
+  const attributes: SamlAssertionAttributes = {};
 
   for (const [samlName, empField] of Object.entries(map)) {
     if (!samlName?.trim() || !empField?.trim()) continue;
@@ -193,6 +197,13 @@ function buildUserInfo(emp: EmployeeSamlContext, sp: SamlServiceProviderRow): {
     const softLast = emp.last_name?.trim() || emp.full_name.split(/\s+/).slice(1).join(' ').trim() || '';
     if (!attributes['firstName'] && softFirst) attributes['firstName'] = softFirst;
     if (!attributes['lastName'] && softLast) attributes['lastName'] = softLast;
+  }
+
+  if (sp.release_groups) {
+    const groupValues = await loadIdentityGroupValuesForEmployee(emp.emp_id, sp.groups_value_format);
+    if (groupValues.length > 0) {
+      attributes[sp.groups_attribute_name] = groupValues;
+    }
   }
 
   const nameidField =
@@ -280,21 +291,31 @@ function buildAuthnStatement(authnInstant: string, sessionIndex: string): string
   );
 }
 
-function buildAttributeStatement(attributes: Record<string, string>): string {
-  const entries = Object.entries(attributes).filter(
-    ([name, value]) => name.length > 0 && value.length > 0,
-  );
-  // Never emit an empty AttributeStatement — SAML XSD requires ≥1 Attribute child.
-  if (entries.length === 0) return '';
-  const attrs = entries
-    .map(
-      ([name, value]) =>
-        `<saml:Attribute Name="${escapeXml(name)}" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:basic">` +
-        `<saml:AttributeValue>${escapeXml(value)}</saml:AttributeValue>` +
-        `</saml:Attribute>`,
-    )
-    .join('');
-  return `<saml:AttributeStatement>${attrs}</saml:AttributeStatement>`;
+function buildAttributeStatement(attributes: SamlAssertionAttributes): string {
+  const parts: string[] = [];
+  for (const [name, value] of Object.entries(attributes)) {
+    if (!name.trim()) continue;
+    if (Array.isArray(value)) {
+      const vals = value.map((v) => v.trim()).filter(Boolean);
+      if (!vals.length) continue;
+      const valueXml = vals
+        .map((v) => `<saml:AttributeValue>${escapeXml(v)}</saml:AttributeValue>`)
+        .join('');
+      parts.push(
+        `<saml:Attribute Name="${escapeXml(name.trim())}" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:basic">` +
+          valueXml +
+          `</saml:Attribute>`,
+      );
+    } else if (value.length > 0) {
+      parts.push(
+        `<saml:Attribute Name="${escapeXml(name.trim())}" NameFormat="urn:oasis:names:tc:SAML:2.0:attrname-format:basic">` +
+          `<saml:AttributeValue>${escapeXml(value)}</saml:AttributeValue>` +
+          `</saml:Attribute>`,
+      );
+    }
+  }
+  if (!parts.length) return '';
+  return `<saml:AttributeStatement>${parts.join('')}</saml:AttributeStatement>`;
 }
 
 /** Remove schema-invalid empty AttributeStatement nodes if any slip in. */
@@ -326,7 +347,7 @@ interface SamlRequestInfo {
 function createLoginResponseTagReplacement(
   idp: saml.IdentityProviderInstance,
   sp: SamlServiceProviderRow,
-  userInfo: { email: string; attributes: Record<string, string> },
+  userInfo: { email: string; attributes: SamlAssertionAttributes },
   requestInfo: SamlRequestInfo | null,
 ): (template: string) => { id: string; context: string } {
   return (template: string) => {
@@ -393,7 +414,7 @@ function createLoginResponseTagReplacement(
 export async function createSpInitiatedLoginResponse(input: SamlLoginInput): Promise<string> {
   const idp = getIdp();
   const spInstance = buildSp(input.sp);
-  const userInfo = buildUserInfo(input.emp, input.sp);
+  const userInfo = await buildUserInfo(input.emp, input.sp);
 
   const requestContainer =
     input.binding === 'redirect'
@@ -427,7 +448,7 @@ export async function createIdpInitiatedLoginResponse(
 ): Promise<string> {
   const idp = getIdp();
   const spInstance = buildSp(sp);
-  const userInfo = buildUserInfo(emp, sp);
+  const userInfo = await buildUserInfo(emp, sp);
 
   // Pass {} not null — samlify default params do not apply when null is explicit.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

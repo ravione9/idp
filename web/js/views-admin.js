@@ -209,6 +209,57 @@ function samlRedirectUrlFieldHtml(pfx, value) {
           </div>`;
 }
 
+function samlGroupsReleaseHtml(pfx, sp) {
+  const on = !!(sp?.release_groups);
+  const attrName = sp?.groups_attribute_name || 'groups';
+  const fmt = String(sp?.groups_value_format || 'NAME').toUpperCase();
+  return `
+    <div class="form-group span2" style="margin-top:0.25rem;padding-top:1rem;border-top:1px solid var(--border)">
+      <label class="mfa-toggle-row" style="display:flex;gap:0.55rem;align-items:flex-start;cursor:pointer;margin:0 0 0.75rem">
+        <input type="checkbox" id="${pfx}-release-groups" ${on ? 'checked' : ''} style="margin-top:0.2rem">
+        <span>
+          <strong>Release identity groups in SAML assertion</strong>
+          <span class="muted" style="display:block;font-size:0.78rem;font-weight:400;margin-top:0.2rem">
+            Sends IdP group membership as a multi-valued SAML attribute so the app can map groups to in-app roles.
+            Tag groups and application-access-only bundles are not included.
+          </span>
+        </span>
+      </label>
+      <div id="${pfx}-groups-fields" ${on ? '' : 'hidden'}>
+        <div class="form-2col">
+          <div class="form-group">
+            <label class="form-label">Groups attribute name</label>
+            <input class="form-input" id="${pfx}-groups-attr-name" value="${esc(attrName)}" placeholder="groups">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Group value format</label>
+            <select class="form-select" id="${pfx}-groups-fmt">
+              <option value="NAME" ${fmt === 'NAME' ? 'selected' : ''}>Group name</option>
+              <option value="EXTERNAL_ID" ${fmt === 'EXTERNAL_ID' ? 'selected' : ''}>Directory external ID (fallback: name)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function bindSamlGroupsReleaseToggle(bd, pfx) {
+  const cb = bd.querySelector(`#${pfx}-release-groups`);
+  const fields = bd.querySelector(`#${pfx}-groups-fields`);
+  cb?.addEventListener('change', () => {
+    if (fields) fields.hidden = !cb.checked;
+  });
+}
+
+function collectSamlGroupRelease(bd, pfx) {
+  const releaseGroups = !!bd.querySelector(`#${pfx}-release-groups`)?.checked;
+  return {
+    releaseGroups,
+    groupsAttributeName: bd.querySelector(`#${pfx}-groups-attr-name`)?.value?.trim() || 'groups',
+    groupsValueFormat: bd.querySelector(`#${pfx}-groups-fmt`)?.value || 'NAME',
+  };
+}
+
 function collectSamlSpExtras(bd, pfx) {
   return {
     attributeMap: collectSamlAttrMap(bd, pfx),
@@ -216,6 +267,7 @@ function collectSamlSpExtras(bd, pfx) {
     signAssertions: !!bd.querySelector(`#${pfx}-sign-assert`)?.checked,
     signResponse: !!bd.querySelector(`#${pfx}-sign-resp`)?.checked,
     mergeDefaultAttrs: !!bd.querySelector(`#${pfx}-merge-defaults`)?.checked,
+    ...collectSamlGroupRelease(bd, pfx),
   };
 }
 
@@ -762,6 +814,7 @@ export async function viewIgaApps(content, opts = {}) {
           </div>
           ${samlAttrMapEditorHtml('csp', attrRows, fields)}
           ${samlSigningHtml('csp', sp)}
+          ${samlGroupsReleaseHtml('csp', sp)}
           <div class="form-group span2">
             <label class="form-label">Icon URL <span class="muted" style="font-weight:400">(optional)</span></label>
             <input class="form-input" id="csp-icon" type="url" value="${esc(sp?.icon_url||'')}" placeholder="https://…/logo.png">
@@ -787,6 +840,7 @@ export async function viewIgaApps(content, opts = {}) {
 
     bindSpMetadataUpload(bd, 'csp', { errId: 'csp-err', nameId: 'csp-name', slugId: 'csp-slug', isEdit });
     bindSamlAttrEditor(bd, 'csp');
+    bindSamlGroupsReleaseToggle(bd, 'csp');
     if (isEdit) bindSamlScimToggle(bd, 'csp');
     bd.querySelector('#csp-cancel').addEventListener('click', () => bd.remove());
     bd.querySelector('#csp-save').addEventListener('click', async () => {
@@ -1149,6 +1203,7 @@ export async function viewSamlApps(me, content, opts = {}) {
           </div>
           ${samlAttrMapEditorHtml('sp', attrRows, fields)}
           ${samlSigningHtml('sp', sp)}
+          ${samlGroupsReleaseHtml('sp', sp)}
           <div class="form-group span2">
             <label class="form-label">Icon URL <span class="muted" style="font-weight:400">(optional)</span></label>
             <input class="form-input" id="sp-icon" type="url" value="${esc(sp?.icon_url||'')}" placeholder="https://…/logo.png">
@@ -1174,6 +1229,7 @@ export async function viewSamlApps(me, content, opts = {}) {
 
     bindSpMetadataUpload(bd, 'sp', { errId: 'sp-err', nameId: 'sp-name', slugId: 'sp-slug', isEdit });
     bindSamlAttrEditor(bd, 'sp');
+    bindSamlGroupsReleaseToggle(bd, 'sp');
     if (isEdit) bindSamlScimToggle(bd, 'sp');
     bd.querySelector('#sp-cancel').addEventListener('click', () => bd.remove());
     bd.querySelector('#sp-save').addEventListener('click', async () => {

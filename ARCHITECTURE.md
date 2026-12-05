@@ -329,6 +329,8 @@ Every attempt (success or failure) is logged to `auth_attempts` for forensics.
 
 **Attribute mapping:** Admin UI + API edit `attribute_map` (SAML attribute name → employee field). NameID **value** comes from `nameid_attribute` (default `email_corp`). When `merge_default_attrs` is true (default), `DEFAULT_ATTRIBUTE_MAP` is merged under the SP map — includes `firstName`, `lastName`, `email`, and `objectGUID` (from `employees.ad_object_guid`, populated by AD sync). Mappable employee fields are listed at `GET /api/admin/saml-apps/attribute-fields`.
 
+**Group release (optional, migration `072`):** per SAML SP, `release_groups` adds a **multi-valued** SAML attribute (default name `groups`) with active **identity** group membership from `groups` / `group_members` (not tag groups). Values are group **name** or directory **external_id** (`groups_value_format`). Apps map these strings to in-app roles; Application Access Policy still controls launch entitlement.
+
 **Autodesk SSO:** Autodesk requires case-sensitive SAML attributes `firstName`, `lastName`, `email`, and `objectGUID` (plus NameID = email). Ensure AD directory sync has run so `ad_object_guid`, `first_name`, and `last_name` are populated; `merge_default_attrs` on the Autodesk SP must stay enabled (default).
 
 ### 6.2 Service Provider registry
@@ -348,6 +350,9 @@ Each SAML application is registered in `saml_service_providers`:
 | `sign_assertions` | Sign Assertion (default true) |
 | `sign_response` | Sign Response message (default true) |
 | `merge_default_attrs` | Merge IdP default attribute map (default true) |
+| `release_groups` | Emit identity group list in assertion (default false) |
+| `groups_attribute_name` | SAML attribute name for group list (default `groups`) |
+| `groups_value_format` | `NAME` or `EXTERNAL_ID` |
 | `entitlement_rule` | JSON ABAC rule (`all_active`, `roles`, `dept_ids`, `deny_ilg_states`) |
 
 **Launch entitlement** (`evaluateAppLaunch` / `canUserLaunchApp` in `src/services/app-access-policy.ts`) is evaluated for `GET /api/apps`, `/saml/launch/:slug`, SP-initiated SSO (including `/saml/resume`), `/oauth/launch/:slug`, and `/oauth/authorize` (when the client is linked to `applications` via `oidc_clients.app_id`):
@@ -397,6 +402,8 @@ This IdP is also an OpenID Provider. Relying parties register in `oidc_clients` 
 **Discovery hardening:** `code_challenge_methods_supported` is **`S256` only** (plain PKCE rejected). `token_endpoint_auth_methods_supported` advertises `client_secret_basic` and `client_secret_post` only. Registered **PUBLIC** clients still use `token_endpoint_auth_method=none` with **mandatory S256 PKCE** (not advertised in discovery).
 
 **Admin registry:** `GET/POST/PUT/DELETE /api/admin/oidc-clients`, `POST …/rotate-secret` (module: `authentication`). Secrets are bcrypt-hashed; plaintext shown once on create/rotate. Auth codes and refresh tokens are hashed in `oauth_tokens`; access/ID tokens are short-lived JWTs (not stored).
+
+**Group release (optional, migration `072`):** per OIDC client, `release_groups` adds a string-array claim (default name `groups`) to ID token, access token, and UserInfo when `openid` is in scope. Same identity-group source as SAML (`src/services/idp-group-release.ts`). Discovery advertises scope `groups` and claim `groups`.
 
 ### 6.4 Pre-seeded SAML applications
 
@@ -1131,6 +1138,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 ## 15. Change log
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
+
+### (pending) — 2026-12-05 — Release identity groups in SAML and OIDC for app RBAC
+
+**Why** — Relying parties need IdP group membership in assertions/tokens to map users to in-app roles.
+
+**What changed:** `migrations/072_release_identity_groups_in_sso.sql`; `src/services/idp-group-release.ts`; SAML multi-valued group attribute; OIDC `groups` claim + scope; Admin UI on SAML apps and OIDC clients.
 
 ### `c7a22ee` — 2026-10-03 — Skip portal suspend when still active in another directory
 
