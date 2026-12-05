@@ -1139,6 +1139,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-12-05 — Portal home load: SAML SP select + async apps fetch
+
+**Why** — All Applications could stay on a blank spinner if `/api/apps` was slow or failed (e.g. code deployed before migration `072` columns existed).
+
+**What changed:** SAML SP registry skips `release_groups` columns until present; `repairSchemaDrift` can add them; home view paints UI immediately and loads apps in the background with timeout/error.
+
 ### (pending) — 2026-12-05 — Release identity groups in SAML and OIDC for app RBAC
 
 **Why** — Relying parties need IdP group membership in assertions/tokens to map users to in-app roles.

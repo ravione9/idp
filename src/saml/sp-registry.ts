@@ -25,6 +25,35 @@ function asBool(raw: unknown, defaultValue: boolean): boolean {
   return Number(raw) === 1;
 }
 
+async function samlSpColumnExists(columnName: string): Promise<boolean> {
+  const row = await queryOne<{ c: number }>(
+    `SELECT COUNT(*) AS c
+       FROM information_schema.columns
+      WHERE table_schema = DATABASE()
+        AND table_name = 'saml_service_providers'
+        AND column_name = ?`,
+    [columnName],
+  );
+  return Number(row?.c ?? 0) > 0;
+}
+
+let spSelectSqlCache: string | null = null;
+
+/** Avoid ER_BAD_FIELD_ERROR when migration 072 has not applied yet. */
+async function spSelectSql(): Promise<string> {
+  if (spSelectSqlCache) return spSelectSqlCache;
+  const hasRelease = await samlSpColumnExists('release_groups');
+  const releasePart = hasRelease
+    ? ', release_groups, groups_attribute_name, groups_value_format'
+    : '';
+  spSelectSqlCache = `SELECT id, name, slug, entity_id, acs_url, slo_url, default_relay_state, nameid_format,
+         attribute_map, sign_assertions, sign_response, nameid_attribute,
+         merge_default_attrs${releasePart},
+         entitlement_rule, icon_url, sort_order, active
+    FROM saml_service_providers`;
+  return spSelectSqlCache;
+}
+
 function mapRow(row: Record<string, unknown>): SamlServiceProviderRow {
   return {
     id:                 row['id'] as string,
@@ -50,16 +79,9 @@ function mapRow(row: Record<string, unknown>): SamlServiceProviderRow {
   };
 }
 
-const SP_SELECT = `
-  SELECT id, name, slug, entity_id, acs_url, slo_url, default_relay_state, nameid_format,
-         attribute_map, sign_assertions, sign_response, nameid_attribute,
-         merge_default_attrs, release_groups, groups_attribute_name, groups_value_format,
-         entitlement_rule, icon_url, sort_order, active
-    FROM saml_service_providers`;
-
 export async function getActiveServiceProviders(): Promise<SamlServiceProviderRow[]> {
   const rows = await query<Record<string, unknown>>(
-    `${SP_SELECT}
+    `${await spSelectSql()}
       WHERE active = 1
       ORDER BY sort_order ASC, name ASC`,
     [],
@@ -69,7 +91,7 @@ export async function getActiveServiceProviders(): Promise<SamlServiceProviderRo
 
 export async function getServiceProviderBySlug(slug: string): Promise<SamlServiceProviderRow | null> {
   const row = await queryOne<Record<string, unknown>>(
-    `${SP_SELECT}
+    `${await spSelectSql()}
       WHERE slug = ? AND active = 1`,
     [slug],
   );
@@ -78,7 +100,7 @@ export async function getServiceProviderBySlug(slug: string): Promise<SamlServic
 
 export async function getServiceProviderByEntityId(entityId: string): Promise<SamlServiceProviderRow | null> {
   const row = await queryOne<Record<string, unknown>>(
-    `${SP_SELECT}
+    `${await spSelectSql()}
       WHERE entity_id = ? AND active = 1`,
     [entityId],
   );
