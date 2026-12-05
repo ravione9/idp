@@ -515,7 +515,7 @@ To add a new migration:
 | `vpn_profiles` | **(044)** VPN gateway catalog (AnyConnect, GlobalProtect, FortiClient, …) |
 | `radius_auth_log` | **(044)** RADIUS Accept/Reject audit trail |
 | `notifications` | **(003, 011, 049, 050)** Outbox — UUID `id`, service columns, legacy `recipient`/`template`/`payload` nullable; MFA Email OTP uses transactional send + audit (code not stored) |
-| `general_settings` | **(006, 012, 021, 070)** Singleton operational settings (login toggles, maintenance mode, portal TLS certs, Google OIDC GUI overrides, `skip_suspend_if_active_elsewhere` dual-directory lifecycle) |
+| `general_settings` | **(006, 012, 021, 070, 071)** Singleton operational settings (login toggles, maintenance mode, portal TLS certs, Google OIDC GUI overrides, `skip_suspend_if_active_elsewhere`, `deprovision_after_minutes` auto-deprovision grace) |
 | `user_vault_entries` | **(051)** Personal credential vault — owner-scoped (`emp_id`); AES-256-GCM sealed secrets; separate from PAM `credential_vault_entries` |
 
 > The legacy `src/db/schema.sql` is **still present** for reference; it is NOT applied automatically — the `migrations/` folder is authoritative.
@@ -873,8 +873,8 @@ Layout: a fixed dark **top primary nav** (workspace) + a **left sidebar** that s
 | `SMS_API_URL` / `SMS_API_KEY` | optional fallback | — | SMS gateway if Admin GUI SMS fields are empty |
 | `DYNAMIC_GROUP_RECONCILE_ENABLED` | optional | `true` | Set `false` to disable the 5-minute dynamic group membership sweep |
 | `DYNAMIC_GROUP_RECONCILE_INTERVAL_MS` | optional | `300000` | Interval between dynamic group reconcile sweeps (minimum 60000) |
-| `DEPROVISION_AFTER_MINUTES` | no | `30` | Auto-deprovision `SUSPENDED_AUTO` / `SUSPENDED_HR` / `DEPARTED` users after this many minutes in that state (sweep runs every ~5 min). Takes precedence when set. |
-| `DEPROVISION_AFTER_HOURS` | no | — | Legacy override: grace period in whole hours (converted to minutes). Ignored when `DEPROVISION_AFTER_MINUTES` is set. When neither is set, default is **30 minutes**. |
+| `DEPROVISION_AFTER_MINUTES` | no | — | Fallback when **`general_settings.deprovision_after_minutes`** is unavailable (boot / pre-migration). |
+| `DEPROVISION_AFTER_HOURS` | no | — | Legacy env fallback (hours → minutes). Used only if DB setting is unreadable. |
 | `MFA_OTP_DEV_LOG` | no | — | Dev only fallback; prefer Admin GUI “Development mode” toggle |
 | `SMS_DEV_LOG` | no | — | Dev only fallback; prefer Admin GUI “SMS development log” |
 | `WEBAUTHN_RP_ID` / `WEBAUTHN_RP_NAME` | no | request hostname / `Lenskart IdP` | WebAuthn relying party |
@@ -1141,6 +1141,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 ## 15. Change log
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
+
+### `065905d` — 2026-12-05 — General Settings: auto-deprovision grace (minutes)
+
+**Why** — Operators should set deprovision delay in the admin UI, not only via env vars.
+
+**What changed:** `migrations/071_deprovision_after_minutes.sql`; **Settings → General** field; `PUT /api/admin/general-settings`; scheduler reads `general_settings.deprovision_after_minutes` (env fallback).
 
 ### `857ec0f` — 2026-12-05 — Default auto-deprovision grace 30 minutes
 
@@ -1905,7 +1911,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 **What changed:**
 
 - **`src/services/user-lifecycle.ts`** — `applyDirectorySourceDisabled` / `applyDirectorySourceEnabled` (FSM + session revoke); `deprovisionUser`; bulk suspend uses FSM (`ilg_state_since` tracked).
-- **`src/services/deprovision-scheduler.ts`** — every 5 min, deprovisions `SUSPENDED_AUTO` / `SUSPENDED_HR` / `DEPARTED` users after grace period (default **30 min**; `DEPROVISION_AFTER_MINUTES` or `DEPROVISION_AFTER_HOURS`).
+- **`src/services/deprovision-scheduler.ts`** — every 5 min, deprovisions `SUSPENDED_AUTO` / `SUSPENDED_HR` / `DEPARTED` users after **`general_settings.deprovision_after_minutes`** (Settings → General; default **30**; env fallback).
 - **`src/services/ad-sync.ts`**, **`google-sync.ts`** — inbound disable calls lifecycle helper; inbound enable no longer overwrites admin suspend.
 - **`src/fsm/states.ts`** — allow `SUSPENDED_AUTO → DEPROVISIONED`.
 - **`src/api/admin-users.ts`** — bulk disable/delete use lifecycle service (sessions revoked, outbox enqueued).
