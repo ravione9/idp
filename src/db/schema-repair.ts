@@ -80,4 +80,15 @@ export async function repairSchemaDrift(): Promise<void> {
     );
     logger.info('Schema repair: general_settings.skip_suspend_if_active_elsewhere added');
   }
+
+  if (!(await columnExists('general_settings', 'deprovision_after_minutes'))) {
+    logger.warn('Schema repair: adding general_settings.deprovision_after_minutes');
+    await execute(
+      `ALTER TABLE general_settings
+         ADD COLUMN deprovision_after_minutes INT UNSIGNED NOT NULL DEFAULT 30
+           COMMENT 'Minutes in SUSPENDED_AUTO/SUSPENDED_HR/DEPARTED before auto-deprovision'`,
+      [],
+    );
+    logger.info('Schema repair: general_settings.deprovision_after_minutes added');
+  }
 }
