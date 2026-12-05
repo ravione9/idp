@@ -475,6 +475,14 @@ export async function applyDirectorySourceEnabled(
   );
   if (!emp || emp.ilg_state !== ILGState.SUSPENDED_AUTO) return false;
 
+  if (await allDirectoryLinksDisabled(empId)) {
+    logger.debug(
+      { empId, source },
+      'Directory enable: refusing portal unsuspend — all AD/Google identity links are disabled',
+    );
+    return false;
+  }
+
   // Do not wake users suspended by Attendance IGA, Google, or the other directory.
   let lastSuspend: { reason_code: string } | null = null;
   try {

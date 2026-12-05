@@ -1239,6 +1239,7 @@ export async function processInboundAdUsers(
         if (!employeeProfileChanged(cached, {
           fullName, emailCorp, department, title, adObjectGuid, ilgState,
         })) {
+          await upsertAdIdentityLink(targetEmpId, sam, linkStatus);
           cache.empByAdSam.set(sam.toLowerCase(), targetEmpId);
           linked++;
           succeeded++;
@@ -2040,20 +2041,28 @@ export async function runAdSync(
           // Try by employeeID first; fall back to corporate email for accounts
           // that were created before LILG and don't have employeeID set yet.
           let existingSam: string | null = null;
+          let existingEntry: Record<string, unknown> | null = null;
 
           const byId = await adapter.getUser(emp.emp_id);
           if (byId.success) {
-            existingSam = String((byId.data as Record<string, unknown>)['sAMAccountName'] ?? '');
+            existingEntry = byId.data as Record<string, unknown>;
+            existingSam = String(existingEntry['sAMAccountName'] ?? '');
           } else {
             const byMail = await adapter.getUserByEmail(emp.email_corp);
             if (byMail.success) {
-              existingSam = String((byMail.data as Record<string, unknown>)['sAMAccountName'] ?? '');
+              existingEntry = byMail.data as Record<string, unknown>;
+              existingSam = String(existingEntry['sAMAccountName'] ?? '');
             }
           }
 
           if (existingSam) {
-            await upsertAdIdentityLink(emp.emp_id, existingSam, 'ACTIVE');
-            logger.info({ empId: emp.emp_id, existingSam }, 'AD sync: existing AD user reconciled and linked');
+            const uac = parseInt(getLdapAttr(existingEntry ?? {}, 'userAccountControl') || '512', 10);
+            const linkStatus = (uac & 0x0002) !== 0 ? 'DISABLED' : 'ACTIVE';
+            await upsertAdIdentityLink(emp.emp_id, existingSam, linkStatus);
+            logger.info(
+              { empId: emp.emp_id, existingSam, linkStatus },
+              'AD sync: existing AD user reconciled and linked',
+            );
             itemsSucceeded++;
           } else if (!employeeEligibleForAdProvision(emp.email_corp, syncScope, googleLinked.has(emp.emp_id))) {
             outboundSkipped++;
@@ -2135,6 +2144,14 @@ export async function runAdSync(
         logger.error({ empId: emp.emp_id, err }, 'AD sync: per-employee error (non-fatal)');
       }
     }
+
+      const reconciled = await reconcilePortalSuspendWhenAllDirectoryLinksDisabled();
+      if (reconciled > 0) {
+        logger.info(
+          { connectorId, runId, reconciled },
+          'AD sync outbound: portal suspended for users with all directory links disabled',
+        );
+      }
     } // runOutbound
 
     await adapter.disconnect().catch((err) => {

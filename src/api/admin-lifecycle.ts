@@ -16,7 +16,9 @@ import {
   suspendUser,
   unsuspendUser,
   terminateUser,
+  reconcilePortalSuspendWhenAllDirectoryLinksDisabled,
 } from '../services/user-lifecycle.js';
+import { z } from 'zod';
 import { runApplicationDeprovisionForUser } from '../services/app-scim-provision.js';
 
 const router = Router();
@@ -24,6 +26,22 @@ const router = Router();
 // All lifecycle routes require authentication + admin role
 router.use(requireAuth);
 router.use(requireRole('ADMIN', 'SUPER_ADMIN'), requirePortalModule('identity_users'));
+
+const reconcileDirectorySuspendBody = z.object({
+  empId: z.string().trim().min(1).optional(),
+});
+
+// ---------------------------------------------------------------------------
+// POST /reconcile-directory-suspend — ACTIVE users with all AD/Google links DISABLED
+// ---------------------------------------------------------------------------
+router.post(
+  '/reconcile-directory-suspend',
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = reconcileDirectorySuspendBody.parse(req.body ?? {});
+    const suspended = await reconcilePortalSuspendWhenAllDirectoryLinksDisabled(body.empId);
+    res.json({ success: true, suspended });
+  }),
+);
 
 // ---------------------------------------------------------------------------
 // POST /:empId/suspend
