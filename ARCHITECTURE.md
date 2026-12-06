@@ -1139,7 +1139,7 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
-### (pending) — 2026-12-06 — MFA enroll after grace: stable TOTP secret + session gate
+### 8931299 — 2026-12-06 — MFA enroll after grace: stable TOTP secret + session gate
 
 **Why** — After the enrollment grace period, users often saw “Invalid code” when confirming TOTP (page refresh rotated the secret; stale defer sessions conflicted with enroll UI).
 
