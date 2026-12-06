@@ -1139,6 +1139,12 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 
 > **Convention:** newest entries at the top. Each entry includes commit hash, date, summary.
 
+### (pending) — 2026-12-06 — MFA enroll after grace: stable TOTP secret + session gate
+
+**Why** — After the enrollment grace period, users often saw “Invalid code” when confirming TOTP (page refresh rotated the secret; stale defer sessions conflicted with enroll UI).
+
+**What changed:** Reuse pending `mfa_secrets` row on enroll start; invalidate portal sessions when MFA is required, grace is over, and MFA is not enrolled; login page keeps enroll/MFA URL challenges even when a cookie exists.
+
 ### (pending) — 2026-12-05 — Portal home load: SAML SP select + async apps fetch
 
 **Why** — All Applications could stay on a blank spinner if `/api/apps` was slow or failed (e.g. code deployed before migration `072` columns existed).

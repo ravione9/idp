@@ -196,14 +196,46 @@ export interface EnrollResult {
   otpauthUrl: string;
 }
 
+function enrollResultFromSecret(accountLabel: string, secret: string): EnrollResult {
+  const secretB32 = normalizeTotpSecret(secret);
+  const otpauthUrl = generateURI({
+    issuer: ISSUER,
+    label: accountLabel,
+    secret: secretB32,
+    ...TOTP_BASE,
+  });
+  return { secret: secretB32, otpauthUrl };
+}
+
+/** Pending TOTP row (enabled = 0) — reuse so refresh / re-open does not rotate the secret. */
+export async function getPendingTotpEnrollment(
+  empId: string,
+  accountLabel: string,
+): Promise<EnrollResult | null> {
+  const row = await queryOne<{ secret_b32: string }>(
+    'SELECT secret_b32 FROM mfa_secrets WHERE emp_id = ? AND enabled = 0 LIMIT 1',
+    [empId],
+  );
+  if (!row?.secret_b32?.trim()) return null;
+  return enrollResultFromSecret(accountLabel, row.secret_b32);
+}
+
 /**
  * Begin enrollment — creates a pending secret (enabled=0) and returns the
  * otpauth:// URL for QR rendering. User must call confirm() with a TOTP code
  * to enable.
  */
-export async function startEnrollment(empId: string, accountLabel: string): Promise<EnrollResult> {
+export async function startEnrollment(
+  empId: string,
+  accountLabel: string,
+  opts?: { forceNewSecret?: boolean },
+): Promise<EnrollResult> {
   if (!(await isMethodAllowed('totp', empId))) {
     throw new Error('Authenticator app (TOTP) is not allowed by MFA policy');
+  }
+  if (!opts?.forceNewSecret) {
+    const pending = await getPendingTotpEnrollment(empId, accountLabel);
+    if (pending) return pending;
   }
   const secret = generateSecret();
   await query(
@@ -216,13 +248,7 @@ export async function startEnrollment(empId: string, accountLabel: string): Prom
        backup_codes = NULL`,
     [empId, secret],
   );
-  const otpauthUrl = generateURI({
-    issuer: ISSUER,
-    label: accountLabel,
-    secret,
-    ...TOTP_BASE,
-  });
-  return { secret, otpauthUrl };
+  return enrollResultFromSecret(accountLabel, secret);
 }
 
 /**
@@ -235,7 +261,12 @@ export async function confirmEnrollment(empId: string, code: string): Promise<{ 
     [empId],
   );
   if (!row) throw new Error('Start enrollment before confirming');
-  if (!(await checkTotp(code, row.secret_b32))) throw new Error('Invalid code');
+  if (!(await checkTotp(code, row.secret_b32))) {
+    throw new Error(
+      'Invalid code — wait for a fresh 6-digit code from your authenticator app. '
+      + 'If this page was refreshed, scan the QR code shown here again (do not reuse an old entry).',
+    );
+  }
 
   const plain: string[] = [];
   const hashed: string[] = [];

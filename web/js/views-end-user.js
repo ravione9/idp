@@ -210,6 +210,11 @@ export function renderLogin() {
       mountLoginForm({ allowAppMfaStepUp: true });
       return;
     }
+    // Keep MFA / enroll steps when URL still carries a challenge (e.g. after grace ended).
+    if (pendingEnrollChallenge || pendingMfaChallenge) {
+      mountLoginForm({ allowAppMfaStepUp: false });
+      return;
+    }
     authSuccessRedirect(returnTo || '/');
   }).catch(() => {
     clearTimeout(meTimer);
@@ -337,7 +342,7 @@ export function renderLogin() {
       <div class="auth-card auth-card--light">
         ${authBrandHtml()}
         <h2 class="auth-step-title">Set up MFA</h2>
-        <p class="muted">Required for ${esc(email)}. Scan the QR with your authenticator app.</p>
+        <p class="muted">Required for ${esc(email)}. Scan the QR with your authenticator app, then enter the current 6-digit code. Do not refresh this page after scanning — that can invalidate the code.</p>
         <div id="enroll-error"></div>
         <div id="enroll-loading" class="muted">Loading setup…</div>
         <div id="enroll-body" hidden></div>

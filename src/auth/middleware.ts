@@ -226,7 +226,35 @@ export async function resolveSession(req: Request, res?: Response): Promise<Lilg
     }
   }
 
+  const sessionOk = await sessionAllowedWhileMfaPending(user);
+  if (!sessionOk) {
+    if (res) clearSessionCookie(res);
+    await redis.del(`${SESSION_REDIS_PREFIX}${sessionId}`).catch(() => undefined);
+    return null;
+  }
+
   return user;
+}
+
+/** After grace ends, sessions created via “defer MFA” must not keep portal access without enrollment. */
+async function sessionAllowedWhileMfaPending(user: LilgUser): Promise<boolean> {
+  const [mfa, requirements] = await Promise.all([
+    getMfaStatus(user.empId),
+    getMfaRequirementContext(user.empId),
+  ]);
+  if (mfa.enabled) return true;
+
+  const mustEnroll = isMfaChallengeRequired({
+    mfaEnabled: false,
+    riskForcesMfa: false,
+    deviceTrusted: false,
+    role: user.role,
+    requirements,
+  });
+  if (!mustEnroll) return true;
+
+  const graceRemainingMs = await getGraceRemainingMs(user.empId, requirements.gracePeriodHours);
+  return graceRemainingMs > 0;
 }
 
 // ---------------------------------------------------------------------------
