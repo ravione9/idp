@@ -8,6 +8,7 @@ import {
   normalizeGroupReleaseName,
   parseGroupsValueFormat,
 } from '../services/idp-group-release.js';
+import { redirectUrisMatch } from './redirect-uris.js';
 
 export interface OidcClient {
   id: string;
@@ -123,7 +124,7 @@ export async function getOidcClientByClientId(clientId: string): Promise<OidcCli
 }
 
 export function isRedirectUriAllowed(client: OidcClient, redirectUri: string): boolean {
-  return client.redirectUris.includes(redirectUri);
+  return client.redirectUris.some((registered) => redirectUrisMatch(registered, redirectUri));
 }
 
 export function intersectScopes(requested: string[], allowed: string[]): string[] {

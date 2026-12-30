@@ -11,7 +11,10 @@ import { requireAuth } from '../auth/middleware.js';
 import { requireRole, requireAnyPortalModule } from '../auth/rbac.js';
 import { asyncHandler } from '../utils/async-handler.js';
 import { query, queryOne, execute } from '../db/connection.js';
+import logger from '../utils/logger.js';
 import { ensureOidcAppMirrored } from '../oidc/portal-apps.js';
+import { ensureOidcProtocolLaunchConfig } from '../oidc/portal-launch.js';
+import { expandOidcRedirectUris } from '../oidc/redirect-uris.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -44,6 +47,7 @@ const createSchema = z.object({
   require_pkce: z.boolean().default(true),
   catalog_slug: z.string().max(80).optional(),
   category: z.string().max(50).optional(),
+  portal_launch_url: z.string().url().optional(),
   releaseGroups: z.boolean().optional(),
   groupsClaimName: z.string().min(1).max(120).optional(),
   groupsValueFormat: z.enum(['NAME', 'EXTERNAL_ID']).optional(),
@@ -61,6 +65,7 @@ const updateSchema = z.object({
   client_type: z.enum(['CONFIDENTIAL', 'PUBLIC']).optional(),
   require_pkce: z.boolean().optional(),
   active: z.union([z.boolean(), z.number().int().min(0).max(1)]).optional(),
+  portal_launch_url: z.string().url().optional(),
   releaseGroups: z.boolean().optional(),
   groupsClaimName: z.string().min(1).max(120).optional(),
   groupsValueFormat: z.enum(['NAME', 'EXTERNAL_ID']).optional(),
@@ -80,6 +85,31 @@ function mapOidcGroupReleaseFields(row: Record<string, unknown>): Record<string,
   };
 }
 
+async function enrichOidcRowWithPortalLaunch(row: Record<string, unknown>): Promise<Record<string, unknown>> {
+  let appId = typeof row['app_id'] === 'string' ? row['app_id'] : null;
+  if (!appId && typeof row['id'] === 'string') {
+    const linked = await queryOne<{ app_id: string | null }>(
+      `SELECT app_id FROM oidc_clients WHERE id = ? LIMIT 1`,
+      [row['id']],
+    );
+    appId = linked?.app_id ?? null;
+  }
+  if (!appId) {
+    return { ...row, portal_launch_url: null };
+  }
+  const cfg = await queryOne<{ portal_launch_url: string | null }>(
+    `SELECT COALESCE(
+       NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.config, '$.portalLaunchUrl')), ''),
+       NULLIF(JSON_UNQUOTE(JSON_EXTRACT(c.config, '$.portal_launch_url')), '')
+     ) AS portal_launch_url
+     FROM app_protocol_configs c
+     WHERE c.app_id = ? AND c.protocol = 'OIDC' AND c.active = 1
+     LIMIT 1`,
+    [appId],
+  );
+  return { ...row, portal_launch_url: cfg?.portal_launch_url ?? null };
+}
+
 // GET /
 router.get('/', asyncHandler(async (_req: Request, res: Response) => {
   const cols = await oidcColumns();
@@ -95,15 +125,18 @@ router.get('/', asyncHandler(async (_req: Request, res: Response) => {
   const releaseCol = cols.has('release_groups')
     ? ', release_groups, groups_claim_name, groups_value_format'
     : '';
+  const appCol = cols.has('app_id') ? ', app_id' : '';
   const rows = await query<Record<string, unknown>>(
     `SELECT id, client_id, ${nameCol}, redirect_uris, scopes, grant_types, response_types,
-            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${releaseCol}
+            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${releaseCol}${appCol}
      FROM oidc_clients ORDER BY ${cols.has('name') ? 'name' : 'client_id'}`,
     [],
   );
-  res.json({
-    data: rows.map((row) => ({ ...row, ...mapOidcGroupReleaseFields(row) })),
-  });
+  const enriched = await Promise.all(rows.map(async (row) => {
+    const next = { ...row, ...mapOidcGroupReleaseFields(row) };
+    return enrichOidcRowWithPortalLaunch(next);
+  }));
+  res.json({ data: enriched });
 }));
 
 // GET /:id
@@ -121,9 +154,10 @@ router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
   const releaseCol = cols.has('release_groups')
     ? ', release_groups, groups_claim_name, groups_value_format'
     : '';
+  const appCol = cols.has('app_id') ? ', app_id' : '';
   const row = await queryOne<Record<string, unknown>>(
     `SELECT id, client_id, ${nameCol}, redirect_uris, scopes, grant_types, response_types,
-            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${releaseCol}
+            ${authCol}, ${typeCol}, ${pkceCol}, active, created_at${releaseCol}${appCol}
      FROM oidc_clients WHERE id = ?`,
     [req.params['id']],
   );
@@ -132,7 +166,7 @@ router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
     return;
   }
   Object.assign(row, mapOidcGroupReleaseFields(row));
-  res.json(row);
+  res.json(await enrichOidcRowWithPortalLaunch(row));
 }));
 
 // POST /
@@ -143,6 +177,7 @@ router.post('/', asyncHandler(async (req: Request, res: Response) => {
     return;
   }
   const d = { ...parsed.data };
+  d.redirect_uris = expandOidcRedirectUris(d.redirect_uris);
   if (!d.scopes.includes('openid')) {
     res.status(400).json({ error: 'scopes must include openid' });
     return;
@@ -243,6 +278,14 @@ router.post('/', asyncHandler(async (req: Request, res: Response) => {
     );
     appId = mirrored?.app_id ?? null;
   }
+  if (appId) {
+    await ensureOidcProtocolLaunchConfig({
+      appId,
+      clientId,
+      redirectUris: d.redirect_uris,
+      portalLaunchUrl: d.portal_launch_url ?? null,
+    }).catch((err) => logger.warn({ err, appId }, 'OIDC portal launch config save failed'));
+  }
 
   res.status(201).json({
     id,
@@ -272,6 +315,7 @@ router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
     vals.push(d.name);
   }
   if (d.redirect_uris !== undefined) {
+    d.redirect_uris = expandOidcRedirectUris(d.redirect_uris);
     sets.push('redirect_uris = ?');
     vals.push(JSON.stringify(d.redirect_uris));
   }
@@ -353,6 +397,35 @@ router.put('/:id', asyncHandler(async (req: Request, res: Response) => {
     res.status(404).json({ error: 'OIDC client not found' });
     return;
   }
+
+  if (d.redirect_uris !== undefined || d.portal_launch_url !== undefined) {
+    const row = await queryOne<{
+      app_id: string | null;
+      client_id: string;
+      redirect_uris: unknown;
+    }>(
+      `SELECT app_id, client_id, redirect_uris FROM oidc_clients WHERE id = ?`,
+      [req.params['id']],
+    );
+    if (row?.app_id) {
+      const redirectUris = d.redirect_uris ?? (
+        typeof row.redirect_uris === 'string'
+          ? (JSON.parse(row.redirect_uris) as string[])
+          : Array.isArray(row.redirect_uris)
+            ? row.redirect_uris.map(String)
+            : []
+      );
+      await ensureOidcProtocolLaunchConfig({
+        appId: row.app_id,
+        clientId: row.client_id,
+        redirectUris,
+        portalLaunchUrl: d.portal_launch_url ?? null,
+        refreshFromRedirects: d.redirect_uris !== undefined && d.portal_launch_url === undefined,
+      }).catch((err) => logger.warn({ err, clientId: row.client_id }, 'OIDC portal launch config update failed'));
+    }
+  }
+
+  await ensureOidcAppMirrored(req.params['id']!);
   res.json({ success: true });
 }));
 

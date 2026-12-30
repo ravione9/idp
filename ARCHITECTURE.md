@@ -393,7 +393,7 @@ This IdP is also an OpenID Provider. Relying parties register in `oidc_clients` 
 |---|---|
 | `GET /.well-known/openid-configuration` | Discovery document |
 | `GET /.well-known/jwks.json` | Public JWKS (RS256) |
-| `GET /oauth/launch/:slug` | IdP-initiated OIDC launch from portal tile → `/oauth/authorize` |
+| `GET /oauth/launch/:slug` | Portal tile → SP-initiated OAuth start URL (`app_protocol_configs.portalLaunchUrl` or inferred Grafana/GitLab patterns) |
 | `GET /oauth/authorize` | Authorization Code + **S256 PKCE**; unauthenticated users → login → `/oauth/resume/:id` |
 | `GET /oauth/resume/:pendingId` | Resume authorize after portal sign-in |
 | `POST /oauth/token` | `authorization_code` and `refresh_token` grants; issues JWT access + ID tokens |
@@ -1582,6 +1582,17 @@ The platform is being delivered in **phases**. Schema is ahead of service code s
 - **`src/adapters/ad-adapter.ts`**, **`connectors/ad-agent/src/ad-ldap.ts`** — paged LDAP search (900/page); filter built-in/system accounts (`krbtgt`, Guest, critical system objects).
 - **`src/services/ad-directory-config.ts`** — `inboundAdUserLdapFilter`, `isImportableAdDirectoryUser`, `employeeEligibleForAdProvision`.
 - **`src/services/ad-sync.ts`**, **on-prem agent** — skip auto-provision for Google-only employees (still link existing AD accounts); clearer inbound/outbound run summary; agent `allowCreate` flag on outbound plan.
+
+### (pending) — 2026-12-30 — OIDC portal launch: preserve bare `/login` URLs
+
+**Why** — Grafana inference rewrote admin-entered portal launch URLs such as `http://checkpoint.lenskart.internal/login` to `…/login/generic_oauth`, causing 404s for non-Grafana apps.
+
+**What changed:**
+
+- **`src/oidc/portal-launch.ts`**, **`src/oidc/redirect-uris.ts`** — SP-initiated tile launch; Grafana `/generic_oauth` derivation only for `/graph/login` or URIs that already contain `generic_oauth`; bare `/login` is a valid launch URL.
+- **`GET /oauth/launch/:slug`** — redirects to configured or inferred SP OAuth entry (not IdP-initiated `/oauth/authorize`).
+- **Admin OIDC UI** — **Portal launch URL** on register/edit; saved verbatim when set (`portalLaunchUrlSource: EXPLICIT`).
+- **`PUT/POST /api/admin/oidc-clients`** — `portal_launch_url` persisted in `app_protocol_configs`.
 
 ### (pending) — 2026-08-18 — AD multi-OU sync and all-user directory import
 

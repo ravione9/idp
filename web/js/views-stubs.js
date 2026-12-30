@@ -3449,6 +3449,31 @@ function openSamlWizard(app) {
   });
 }
 
+// Suggest portal launch URL from redirect URIs (Grafana /graph/login, GitLab omniauth — never bare /login).
+function inferOidcPortalLaunchFromRedirects(uris) {
+  const cleaned = (uris || []).map((u) => String(u).trim()).filter(Boolean);
+  for (const uri of cleaned) {
+    try {
+      if (new URL(uri).pathname.toLowerCase().includes('generic_oauth')) return uri;
+    } catch { /* skip */ }
+  }
+  for (const uri of cleaned) {
+    try {
+      const u = new URL(uri);
+      const path = u.pathname.replace(/\/+$/, '') || '/';
+      if (/\/graph\/login$/i.test(path)) {
+        return `${u.origin}${path}/generic_oauth`;
+      }
+      if (path === '/graph' || path.endsWith('/graph')) {
+        return `${u.origin}${path}/login/generic_oauth`;
+      }
+      const omniauth = path.match(/^(.*\/users\/auth\/[^/]+)\/callback\/?$/i);
+      if (omniauth) return `${u.origin}${omniauth[1]}`;
+    } catch { /* skip */ }
+  }
+  return '';
+}
+
 // OIDC integration wizard — 4 steps: Overview, Redirect URIs, Advanced, Review
 function openOidcWizard(app, opts = {}) {
   const origin = window.location.origin;
@@ -3467,6 +3492,7 @@ function openOidcWizard(app, opts = {}) {
     catalog_slug:   app.id,
     category:       app.cat,
     redirectsRaw:   '',
+    portalLaunchUrl: '',
     grants:         (app.grants || ['authorization_code', 'refresh_token']).filter((g) => allowedGrants.has(g)),
     scopes:         (app.scopes || ['openid', 'email', 'profile']).filter((s) => allowedScopes.has(s)),
     response_types: ['code'],
@@ -3551,7 +3577,28 @@ function openOidcWizard(app, opts = {}) {
             <label class="form-label">Display name</label>
             <input class="form-input" id="w-name" value="${esc(d.name)}">
           </div>
+          <div class="form-group">
+            <label class="form-label">Portal launch URL</label>
+            <input class="form-input" id="w-portal-launch" value="${esc(d.portalLaunchUrl || '')}"
+              placeholder="https://app.example.com/login">
+            <p class="muted" style="font-size:0.8rem;margin-top:0.35rem">
+              Where the portal tile sends users to start SSO (your app’s login/OAuth entry).
+              Grafana / PMM often use <code>…/login/generic_oauth</code>; other apps may use plain <code>/login</code>.
+            </p>
+          </div>
         `,
+        bind: (body, d) => {
+          const launchInput = body.querySelector('#w-portal-launch');
+          const urisInput = body.querySelector('#w-uris');
+          const syncLaunch = () => {
+            if (launchInput.value.trim()) return;
+            const uris = urisInput.value.split('\n').map((s) => s.trim()).filter(Boolean);
+            const inferred = inferOidcPortalLaunchFromRedirects(uris);
+            if (inferred) launchInput.value = inferred;
+          };
+          urisInput.addEventListener('blur', syncLaunch);
+          if (!d.portalLaunchUrl) syncLaunch();
+        },
         validate: (_d, body) => {
           if (!body.querySelector('#w-name').value.trim()) return 'Display name is required.';
           const lines = body.querySelector('#w-uris').value
@@ -3561,11 +3608,17 @@ function openOidcWizard(app, opts = {}) {
             try { new URL(line); }
             catch { return `Invalid URL: ${line}`; }
           }
+          const launch = body.querySelector('#w-portal-launch')?.value?.trim();
+          if (launch) {
+            try { new URL(launch); }
+            catch { return `Invalid portal launch URL: ${launch}`; }
+          }
           return null;
         },
         collect: (d, body) => {
           d.name = body.querySelector('#w-name').value.trim();
           d.redirectsRaw = body.querySelector('#w-uris').value;
+          d.portalLaunchUrl = body.querySelector('#w-portal-launch').value.trim();
         },
       },
       {
@@ -3634,6 +3687,7 @@ function openOidcWizard(app, opts = {}) {
               <div class="kv-list">
                 <div class="kv"><div class="k">Name</div><div class="v">${esc(d.name)}</div></div>
                 <div class="kv"><div class="k">Redirect URIs</div><div class="v" style="word-break:break-all">${uris.map((u) => `<code style="font-size:0.78rem;display:block">${esc(u)}</code>`).join('') || '—'}</div></div>
+                ${d.portalLaunchUrl ? `<div class="kv"><div class="k">Portal launch</div><div class="v" style="word-break:break-all"><code style="font-size:0.78rem">${esc(d.portalLaunchUrl)}</code></div></div>` : ''}
                 <div class="kv"><div class="k">Grant types</div><div class="v">${esc(d.grants.join(', ') || '—')}</div></div>
                 <div class="kv"><div class="k">Scopes</div><div class="v">${esc(d.scopes.join(', ') || '—')}</div></div>
                 <div class="kv"><div class="k">Token auth</div><div class="v"><code>${esc(d.token_endpoint_auth_method)}</code></div></div>
@@ -3653,6 +3707,7 @@ function openOidcWizard(app, opts = {}) {
         token_endpoint_auth_method: d.token_endpoint_auth_method,
         catalog_slug:   d.catalog_slug,
         category:       d.category,
+        portal_launch_url: d.portalLaunchUrl || undefined,
       });
       bd.querySelector('.wizard-stepper').style.display = 'none';
       bd.querySelector('#wiz-body').innerHTML = `
@@ -3799,6 +3854,14 @@ export async function viewOidcApps(content, opts = {}) {
           <input class="form-input" value="${esc(c.client_id)}" readonly onclick="this.select()"></div>
         <div class="form-group"><label class="form-label">Redirect URIs <span class="muted" style="font-weight:400">(one per line)</span></label>
           <textarea class="form-textarea" id="e-uris" rows="4">${esc(uris)}</textarea></div>
+        <div class="form-group"><label class="form-label">Portal launch URL <span class="muted" style="font-weight:400">(optional — user portal tile)</span></label>
+          <input class="form-input" id="e-portal-launch" value="${esc(c.portal_launch_url || '')}"
+            placeholder="http://checkpoint.lenskart.internal/login">
+          <div class="muted" style="font-size:0.78rem;margin-top:0.35rem">
+            Where the portal tile sends users. Use your app’s SSO/login page (not the OAuth callback).
+            Saved exactly as entered — plain <code>/login</code> is not rewritten to Grafana’s <code>/login/generic_oauth</code>.
+          </div>
+        </div>
         <div class="form-group"><label class="form-label">Scopes</label>
           <input class="form-input" id="e-scopes" value="${esc(scopes || 'openid email profile')}"></div>
         <div class="form-group span2" style="padding-top:0.75rem;border-top:1px solid var(--border)">
@@ -3862,7 +3925,8 @@ export async function viewOidcApps(content, opts = {}) {
       const releaseGroups = !!bd.querySelector('#e-release-groups')?.checked;
       if (releaseGroups && !scopesArr.includes('groups')) scopesArr.push('groups');
       try {
-        await api.updateOidcClient(c.id, {
+        const portalLaunch = bd.querySelector('#e-portal-launch')?.value?.trim() || '';
+        const payload = {
           name: bd.querySelector('#e-name').value.trim(),
           redirect_uris,
           scopes: scopesArr,
@@ -3871,7 +3935,9 @@ export async function viewOidcApps(content, opts = {}) {
           releaseGroups,
           groupsClaimName: bd.querySelector('#e-groups-claim')?.value?.trim() || 'groups',
           groupsValueFormat: bd.querySelector('#e-groups-fmt')?.value || 'NAME',
-        });
+        };
+        if (portalLaunch) payload.portal_launch_url = portalLaunch;
+        await api.updateOidcClient(c.id, payload);
         bd.remove();
         if (onDone) onDone();
       } catch (e) {
